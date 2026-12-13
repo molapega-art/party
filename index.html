@@ -49,6 +49,12 @@
   .progress .bar{height:10px; cursor:pointer; background:var(--card2); border-radius:6px; overflow:hidden; margin:8px 0 4px;}
   .progress .bar.seek{touch-action:manipulation;}
   .btn-danger{background:transparent; color:var(--accent); font-size:15px; padding:12px; width:100%; border:1px solid #3a2a33;}
+  .aud-row{display:flex; align-items:center; gap:10px; padding:8px 2px; border-bottom:1px solid #2c2c3c;}
+  .aud-row:last-child{border-bottom:none;}
+  .aud-row .t{flex:1; min-width:0;}
+  .aud-row .t div{overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
+  .aud-row button{background:var(--accent); padding:8px 12px; font-size:16px; border-radius:10px; flex:none;}
+  .aud-q{letter-spacing:normal !important; font-size:16px !important; text-align:left !important;}
   .progress .fill{height:100%; width:0; background:var(--accent); transition:width .4s linear;}
   .spk-row{display:flex; align-items:center; gap:6px; padding:3px 0;}
   .controls{display:flex; gap:10px;}
@@ -154,6 +160,16 @@ const CHUNK_CHARS    = 8000000;   // куски base64 по ~8 млн симво
   </div>
 
   <div class="card">
+    <p class="muted" style="margin:0 0 8px">Найти музыку в бесплатном каталоге <b>Audius</b></p>
+    <div class="row">
+      <input type="text" id="aud-q" class="aud-q" placeholder="Артист, трек или жанр" onkeydown="if(event.key==='Enter')audiusSearch()">
+      <button class="btn-second" style="flex:none; width:auto; padding:14px 16px" onclick="audiusSearch()">🔎</button>
+    </div>
+    <p class="muted" style="margin:6px 0 0; font-size:12px">Пустой поиск покажет популярное за неделю. Музыка независимых артистов с audius.co.</p>
+    <div id="aud-results"></div>
+  </div>
+
+  <div class="card">
     <p class="muted" style="margin:0 0 6px">Мой телефон тоже колонка</p>
     <div class="row">
       <button class="btn-second" id="host-self-speaker" onclick="toggleSelfSpeaker()">Включить звук у себя</button>
@@ -222,7 +238,7 @@ function dbg(msg, cls){
 }
 window.addEventListener('error', e=>dbg('JS ERROR: '+(e.message||e), 'err'));
 window.addEventListener('unhandledrejection', e=>dbg('PROMISE ERROR: '+(e.reason&&e.reason.message||e.reason), 'err'));
-const APP_VERSION='v5 (автопереключение, память, возврат хоста, перемотка)';
+const APP_VERSION='v6 (поиск музыки Audius)';
 document.addEventListener('DOMContentLoaded', ()=>dbg('версия приложения: '+APP_VERSION,'ok'));
 
 function initFirebase(){
@@ -367,7 +383,7 @@ function listenParty(){
   const base='parties/'+partyCode;
   const onTrackMeta=s=>{
     const v=s.val(); if(!v) return;
-    rawTracks[s.key]={name:v.name, order:v.order, chunks:v.chunks||0, inline:!v.chunks && !!v.data, duration:v.duration||0};
+    rawTracks[s.key]={name:v.name, order:v.order, chunks:v.chunks||0, inline:!v.chunks && !!v.data, url:v.url||'', duration:v.duration||0};
     afterTracksChanged();
   };
   db.ref(base+'/tracks').on('child_added', onTrackMeta);
@@ -433,25 +449,44 @@ function syncBuffers(){
   if(!partyCode) return;
   const want=wantedTracks();
   Object.keys(buffers).forEach(id=>{ if(!want.has(id)) delete buffers[id]; });
-  want.forEach(id=>{ if(!buffers[id] && !loading[id]) loadTrack(id); });
+  want.forEach(id=>{ if(!buffers[id] && !elementTracks[id] && !loading[id]) loadTrack(id); });
 }
 async function loadTrack(id){
   const t=rawTracks[id]; if(!t) return;
   loading[id]=true;
   const base='parties/'+partyCode;
   try{
-    let b64='';
-    if(t.chunks){
-      dbg('скачиваю трек «'+t.name+'» ('+t.chunks+' ч.)…');
-      for(let i=0;i<t.chunks;i++){
-        const s=await db.ref(base+'/trackdata/'+id+'/'+i).get();
-        b64 += s.val()||'';
+    let buf=null;
+    if(t.url && t.url.startsWith('audius:')){
+      const aid=t.url.slice(7);
+      if(!/^[A-Za-z0-9]{1,40}$/.test(aid)) throw new Error('кривой id Audius');
+      const sUrl=await audiusStreamUrl(aid);
+      dbg('скачиваю с Audius «'+t.name+'»…');
+      try{
+        const r=await fetch(sUrl);
+        if(!r.ok) throw new Error('HTTP '+r.status);
+        buf=await decodeBytes(await r.arrayBuffer());
+      }catch(e){
+        // Сервер не дал прочитать файл напрямую — играем обычным плеером браузера (синхрон грубее).
+        dbg('Audius напрямую не отдал файл ('+(e&&e.message||e)+'), играю через плеер браузера','warn');
+        elementTracks[id]=sUrl;
+        if(curState && curState.trackId===id) onStateChange();
+        return;
       }
-    }else if(t.inline){
-      b64 = (await db.ref(base+'/tracks/'+id+'/data').get()).val()||'';
+    }else{
+      let b64='';
+      if(t.chunks){
+        dbg('скачиваю трек «'+t.name+'» ('+t.chunks+' ч.)…');
+        for(let i=0;i<t.chunks;i++){
+          const s=await db.ref(base+'/trackdata/'+id+'/'+i).get();
+          b64 += s.val()||'';
+        }
+      }else if(t.inline){
+        b64 = (await db.ref(base+'/tracks/'+id+'/data').get()).val()||'';
+      }
+      if(!b64){ dbg('нет данных трека «'+t.name+'» в базе','err'); return; }
+      buf=await decodeB64(b64);
     }
-    if(!b64){ dbg('нет данных трека «'+t.name+'» в базе','err'); return; }
-    const buf=await decodeB64(b64);
     if(!rawTracks[id]) return;   // трек успели удалить
     if(!wantedTracks().has(id)){ dbg('трек «'+t.name+'» уже не нужен, не держу в памяти'); return; }
     buffers[id]=buf;
@@ -465,6 +500,99 @@ async function loadTrack(id){
     delete loading[id];
   }
 }
+
+// ---------- Audius: бесплатный каталог музыки ----------
+const AUDIUS_APP='PartySpeakers';
+let audiusApi=null, audResults=[];
+async function audiusBase(){
+  if(audiusApi) return audiusApi;
+  try{
+    const r=await fetch('https://api.audius.co/v1/tracks/trending?limit=1&app_name='+AUDIUS_APP);
+    if(r.ok){ audiusApi='https://api.audius.co/v1'; return audiusApi; }
+  }catch(e){ dbg('api.audius.co не ответил, ищу другой сервер Audius','warn'); }
+  // Запасной путь из документации Audius: список серверов, берём случайный.
+  const j=await (await fetch('https://api.audius.co')).json();
+  const hosts=(j && j.data || []).filter(h=>/^https:\/\/[a-z0-9.-]+$/i.test(h));
+  if(!hosts.length) throw new Error('Audius сейчас недоступен');
+  audiusApi=hosts[Math.floor(Math.random()*hosts.length)]+'/v1';
+  return audiusApi;
+}
+async function audiusStreamUrl(aid){ return (await audiusBase())+'/tracks/'+encodeURIComponent(aid)+'/stream?app_name='+AUDIUS_APP; }
+async function audiusSearch(){
+  const q=$('aud-q').value.trim();
+  const box=$('aud-results');
+  box.innerHTML='<p class="muted">Ищу…</p>';
+  try{
+    const base=await audiusBase();
+    const url = q ? base+'/tracks/search?query='+encodeURIComponent(q)+'&app_name='+AUDIUS_APP
+                  : base+'/tracks/trending?time=week&app_name='+AUDIUS_APP;
+    const r=await fetch(url); if(!r.ok) throw new Error('HTTP '+r.status);
+    const j=await r.json();
+    audResults=(j && j.data || []).filter(t=>t && t.id && t.is_streamable!==false).slice(0,20);
+    box.innerHTML = audResults.length ? audResults.map((t,i)=>
+      `<div class="aud-row"><div class="t"><div>${escapeHtml(t.title)}</div>
+         <div class="muted">${escapeHtml(t.user&&t.user.name||'')} · ${fmtTime(t.duration)}</div></div>
+         <button title="В плейлист" onclick="audiusAdd(${i})">+</button></div>`).join('')
+      : '<p class="muted">Ничего не нашлось</p>';
+  }catch(e){
+    box.innerHTML='<p class="muted">Не получилось связаться с Audius: '+escapeHtml(e&&e.message||e)+'</p>';
+    dbg('поиск Audius: '+(e&&e.message||e),'err');
+  }
+}
+function audiusAdd(i){
+  const t=audResults[i]; if(!t || !partyCode) return;
+  const artist=t.user&&t.user.name||'';
+  const id=db.ref('parties/'+partyCode+'/tracks').push().key;
+  db.ref('parties/'+partyCode+'/tracks/'+id).set({
+    name:((artist?artist+' — ':'')+t.title).slice(0,190), order:Date.now()+(uploadCounter++),
+    url:'audius:'+t.id, duration:Number(t.duration)||0
+  }).then(()=>toast('Добавлен: '+t.title)).catch(e=>toast('Не добавился: '+(e&&e.message||e)));
+}
+
+// ---------- запасной плеер (если файл нельзя раскодировать напрямую) ----------
+const elementTracks={};   // trackId -> адрес потока
+let mediaEl=null, elStartTimer=null, elDriftTimer=null;
+const SILENT_WAV='data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA=';
+function unlockMedia(){
+  // На iOS плеер разрешено запустить только в момент касания — «прогреваем» его тишиной.
+  try{
+    if(!mediaEl){ mediaEl=new Audio(); mediaEl.setAttribute('playsinline',''); mediaEl.preload='auto'; }
+    if(!mediaEl.src){ mediaEl.src=SILENT_WAV; const p=mediaEl.play(); if(p&&p.catch) p.catch(()=>{}); }
+  }catch(e){ dbg('плеер не прогрелся: '+e.message,'warn'); }
+}
+function stopElement(){
+  if(elStartTimer){ clearTimeout(elStartTimer); elStartTimer=null; }
+  if(elDriftTimer){ clearInterval(elDriftTimer); elDriftTimer=null; }
+  if(mediaEl && !mediaEl.paused){ try{ mediaEl.pause(); }catch(e){} }
+}
+function startElement(st){
+  stopLocal();
+  unlockMedia();
+  const el=mediaEl, url=elementTracks[st.trackId];
+  if(el.getAttribute('data-src')!==url){ el.src=url; el.setAttribute('data-src',url); }
+  el.playbackRate=1; el.volume=masterVol;
+  const go=()=>{
+    elStartTimer=null;
+    if(curState!==st) return;
+    try{ el.currentTime=Math.max(0, st.seekOffset + (serverNow()-st.startAt)/1000 + nudgeMs/1000); }catch(e){}
+    const p=el.play(); if(p&&p.catch) p.catch(e=>dbg('плеер не запустился: '+(e&&e.message||e),'err'));
+    dbg('▶ играю через плеер браузера «'+(rawTracks[st.trackId]?rawTracks[st.trackId].name:'')+'»','ok');
+  };
+  const delay=st.startAt-serverNow();
+  if(delay>0) elStartTimer=setTimeout(go, delay); else go();
+  elDriftTimer=setInterval(checkElDrift, 2000);
+  updateSpeakerVisual(true);
+}
+function checkElDrift(){
+  const st=curState;
+  if(!mediaEl || mediaEl.paused || !st || st.action!=='play') return;
+  const target=st.seekOffset + (serverNow()-st.startAt)/1000 + nudgeMs/1000;
+  const diff=mediaEl.currentTime-target;
+  if(Math.abs(diff)>0.25){ try{ mediaEl.currentTime=target+0.05; }catch(e){} mediaEl.playbackRate=1; }
+  else if(Math.abs(diff)>0.04) mediaEl.playbackRate = diff>0 ? 0.97 : 1.03;
+  else mediaEl.playbackRate=1;
+}
+
 function decodeB64(b64){
   ensureAudioSilent();
   const bin=atob(b64); const arr=new Uint8Array(bin.length);
@@ -515,6 +643,7 @@ function stopLocal(atCtxTime){
   playEnv=null;
   playInfo=null;
   if(driftTimer){ clearInterval(driftTimer); driftTimer=null; }
+  stopElement();
   updateSpeakerVisual(false);
 }
 
@@ -523,6 +652,7 @@ function onStateChange(){
   if(!st || st.action!=='play'){ stopLocal(); return; }
   if(!speakerOn){ stopLocal(); return; }
   const buf=buffers[st.trackId];
+  if(!buf && elementTracks[st.trackId]){ startElement(st); return; }
   if(!buf){ dbg('команда «играть», но трек ещё не готов — жду загрузки','warn'); return; }
   if(audioCtx && audioCtx.state==='suspended'){ dbg('звук ещё спит — пробуждаю','warn'); ensureAudio(); return; }
   startSynced(st, buf);
@@ -749,7 +879,7 @@ function hostNext(){ hostStep(1); }
 function hostPrev(){ hostStep(-1); }
 
 function toggleSelfSpeaker(){
-  ensureAudio(); requestWakeLock();
+  ensureAudio(); unlockMedia(); requestWakeLock();
   speakerOn=!speakerOn;
   $('host-self-speaker').textContent = speakerOn?'Выключить звук у себя':'Включить звук у себя';
   syncBuffers();
@@ -760,7 +890,7 @@ function toggleSelfSpeaker(){
 function speakerTap(){
   dbg('касание динамика');
   if(partyOver) return;
-  ensureAudio(); requestWakeLock();
+  ensureAudio(); unlockMedia(); requestWakeLock();
   speakerOn=!speakerOn;
   dbg('колонка '+(speakerOn?'ВКЛ':'выкл'));
   $('spk-btn').classList.toggle('on', speakerOn);
@@ -779,7 +909,7 @@ function updateSpeakerVisual(playing){
   $('spk-btn').classList.toggle('playing', playing && speakerOn);
   if(speakerOn) $('spk-status').textContent = playing ? 'Играем в такт со всеми 🎶' : 'Колонка включена. Ждём музыку…';
 }
-function setVolume(v){ masterVol=v/100; if(gainNode) gainNode.gain.setTargetAtTime(masterVol, audioCtx.currentTime, .05); }
+function setVolume(v){ masterVol=v/100; if(mediaEl) mediaEl.volume=masterVol; if(gainNode) gainNode.gain.setTargetAtTime(masterVol, audioCtx.currentTime, .05); }
 function setNudge(v){
   nudgeMs=parseInt(v); $('nudge-val').textContent=nudgeMs;
   localStorage.setItem('ps_nudge', nudgeMs);

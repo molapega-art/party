@@ -10,7 +10,7 @@ function put(p,v){const ks=p.split('/').filter(Boolean);let o=DB;if(v==null){for
   if(v==null) delete o[ks[ks.length-1]]; else o[ks[ks.length-1]]=JSON.parse(JSON.stringify(v));}
 const clone=v=>v==null?null:JSON.parse(JSON.stringify(v));
 function snap(key,v){return{key,val:()=>clone(v),exists:()=>v!=null,forEach:f=>{if(v&&typeof v==='object')Object.keys(v).forEach(k=>f(snap(k,v[k])));}};}
-let writes=0;
+let writes=0; const FETCHES=[];
 function notify(){ setImmediate(()=>{ for(const l of listeners){ const v=get(l.path);
   if(l.ev==='value'){const j=JSON.stringify(v===undefined?null:v); if(j!==l.last){l.last=j; l.cb(snap(l.path.split('/').pop(),v));}}
   else { const cur=v&&typeof v==='object'?v:{}; const prev=l.prev||{};
@@ -45,13 +45,23 @@ function makeAudio(log){ return class{ constructor(){this.state='running';this.d
 function el(){return{textContent:'',innerHTML:'',value:'',style:{},children:[],classList:{toggle(){},add(){},remove(){}},appendChild(){},scrollTop:0,getBoundingClientRect:()=>({left:0,width:100})};}
 function boot(name, search){
   const els={}; const log=[];
-  const ctx={console, setTimeout, setInterval, clearInterval, Promise, Date, Math, JSON, Uint8Array, Set, Object, String, Error, parseInt, encodeURIComponent,
+  const ctx={console, setTimeout, clearTimeout, setInterval, clearInterval, Promise, Date, Math, JSON, Uint8Array, Set, Object, String, Error, parseInt, encodeURIComponent,
     atob:s=>Buffer.from(s,'base64').toString('binary'),
     URLSearchParams, confirm:()=>true,
     localStorage:{_:{},getItem(k){return this._[k]??null},setItem(k,v){this._[k]=String(v)},removeItem(k){delete this._[k]}},
     location:{origin:'https://x',pathname:'/party/',search, href:''},
     navigator:{}, firebase:makeFirebase(),
     document:{getElementById:id=>els[id]||(els[id]=el()),querySelectorAll:()=>[],addEventListener(){}},
+    fetch:async(u)=>{ FETCHES.push(u);
+      if(u.includes('/tracks/trending')||u.includes('/tracks/search')) return {ok:true,json:async()=>({data:[
+        {id:'AuD1',title:'Sunset',duration:5,is_streamable:true,user:{name:'DJ One'}},
+        {id:'AuD2',title:'Night',duration:5,is_streamable:true,user:{name:'DJ Two'}},
+        {id:'AuD3',title:'Locked',duration:5,is_streamable:false,user:{name:'X'}}]})};
+      if(u.includes('/AuD2/stream')) throw new TypeError('Failed to fetch (CORS)');
+      if(u.includes('/stream')){ const b=Buffer.alloc(50,66); b.write('S1'); return {ok:true,arrayBuffer:async()=>b.buffer.slice(b.byteOffset,b.byteOffset+50)}; }
+      return {ok:false,status:404}; },
+    Audio:class{ constructor(){this.paused=true;this.src='';this.currentTime=0;this.attrs={};} setAttribute(k,v){this.attrs[k]=v;} getAttribute(k){return this.attrs[k]??null;}
+      play(){ this.paused=false; if(this.src&&!this.src.startsWith('data:')) log.push(['el-play',this.src,+this.currentTime.toFixed(2)]); return Promise.resolve(); } pause(){this.paused=true;} },
     FileReader:class{readAsDataURL(f){setTimeout(()=>{this.result='data:audio/mp3;base64,'+Buffer.from(f.bytes).toString('base64');this.onload();},5);}},
   };
   ctx.window=ctx; ctx.AudioContext=makeAudio(log); ctx.window.addEventListener=()=>{};
@@ -116,6 +126,24 @@ let fails=0; const check=(c,m)=>{console.log((c?'OK   ':'FAIL ')+m); if(!c)fails
   vm.runInContext("audioCtx.decodeAudioData=()=>Promise.reject(new Error('bad'))",H.ctx);
   await H.ctx.uploadFiles([file('notes.txt','zz',1)]); await sleep(50);
   check(Object.keys(DB.parties[4242].tracks).length===before,'не-аудио файл не загружен');
+  // Audius: поиск и добавление
+  H.ctx.els=H.els; H.els['aud-q']={value:'dj'};
+  await H.ctx.audiusSearch(); await sleep(50);
+  check(/Sunset/.test(H.els['aud-results'].innerHTML) && !/Locked/.test(H.els['aud-results'].innerHTML),'поиск Audius показал треки, недоступный скрыт');
+  check(FETCHES.some(u=>u.includes('app_name=PartySpeakers')),'запросы к Audius с app_name');
+  H.ctx.audiusAdd(0); H.ctx.audiusAdd(1); await sleep(100);
+  const aud=Object.entries(DB.parties[4242].tracks).filter(([k,v])=>v.url&&v.url.startsWith('audius:'));
+  check(aud.length===2 && aud.every(([k,v])=>v.duration===5 && /DJ (One|Two) — /.test(v.name)),'в плейлисте 2 трека Audius с артистом и длительностью');
+  const [a1,a2]=aud.map(x=>x[0]);
+  S.log.length=0;
+  H.ctx.hostPlayTrack(a1); await sleep(300);
+  check(S.log.some(l=>l[0]==='start'&&l[1]==='S1'),'колонка играет трек Audius через точный движок (файл скачан)');
+  check(FETCHES.some(u=>u.includes('/AuD1/stream')),'колонка качает поток Audius');
+  H.ctx.hostPlayTrack(a2); await sleep(2900);
+  check(S.log.some(l=>l[0]==='el-play'&&l[1].includes('/AuD2/stream')),'если файл не отдаётся напрямую — играет через плеер браузера');
+  const nFetchBefore=FETCHES.filter(u=>u.includes('/AuD2/stream')).length;
+  H.ctx.hostPlayPause(); await sleep(100); H.ctx.hostPlayPause(); await sleep(100);
+  check(FETCHES.filter(u=>u.includes('/AuD2/stream')).length===nFetchBefore,'запасной трек не перекачивается повторно');
   // завершение вечеринки
   await H.ctx.endParty(); await sleep(150);
   check(!DB.parties[4242],'вечеринка удалена из базы'); console.log('   остаток:',JSON.stringify(DB.parties[4242]));
