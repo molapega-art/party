@@ -1,0 +1,799 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#12121a">
+<title>PartySpeakers — телефоны как колонки</title>
+<style>
+  :root{
+    --bg:#12121a; --card:#1c1c28; --card2:#252534; --text:#f2f2f7; --muted:#8e8ea3;
+    --accent:#ff5470; --accent2:#ffb347; --ok:#3ddc84;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+  html,body{margin:0; padding:0; background:var(--bg); color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; min-height:100%;}
+  body{display:flex; flex-direction:column; align-items:center;}
+  .screen{display:none; width:100%; max-width:480px; padding:20px; flex-direction:column; gap:16px;}
+  .screen.active{display:flex;}
+  h1{font-size:26px; margin:8px 0 0; text-align:center;}
+  h1 .logo{color:var(--accent);}
+  .sub{color:var(--muted); text-align:center; margin:0 0 8px; font-size:15px; line-height:1.4;}
+  .card{background:var(--card); border-radius:16px; padding:16px;}
+  button{font-family:inherit; border:none; border-radius:14px; cursor:pointer; color:var(--text);}
+  .btn-main{background:var(--accent); font-size:18px; font-weight:600; padding:16px; width:100%;}
+  .btn-second{background:var(--card2); font-size:18px; font-weight:600; padding:16px; width:100%;}
+  .btn-main:active,.btn-second:active{transform:scale(.98);}
+  input[type=text],input[type=tel]{width:100%; padding:14px; font-size:22px; border-radius:12px;
+    border:1px solid #333348; background:var(--card2); color:var(--text); text-align:center; letter-spacing:6px;}
+  .code-big{font-size:44px; letter-spacing:10px; text-align:center; font-weight:700; color:var(--accent2); margin:4px 0;}
+  .row{display:flex; gap:10px; align-items:center;}
+  .row>*{flex:1;}
+  .muted{color:var(--muted); font-size:13px;}
+  .center{text-align:center;}
+  /* speaker button */
+  .speaker-wrap{display:flex; flex-direction:column; align-items:center; gap:14px; padding:24px 0;}
+  .speaker-btn{width:200px; height:200px; border-radius:50%; background:var(--card2);
+    display:flex; align-items:center; justify-content:center; font-size:90px; position:relative;
+    border:4px solid #333348; transition:border-color .3s;}
+  .speaker-btn.on{border-color:var(--ok);}
+  .speaker-btn.on.playing{animation:pulse 1s infinite;}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(61,220,132,.5);}70%{box-shadow:0 0 0 26px rgba(61,220,132,0);}100%{box-shadow:0 0 0 0 rgba(61,220,132,0);}}
+  .track{display:flex; align-items:center; gap:10px; padding:10px 4px; border-bottom:1px solid #2c2c3c;}
+  .track:last-child{border-bottom:none;}
+  .track .name{flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:15px;}
+  .track.current .name{color:var(--accent2); font-weight:600;}
+  .track button{background:var(--card2); padding:8px 10px; font-size:14px; border-radius:10px; flex:none;}
+  .track button:disabled{opacity:.3;}
+  .track button.del{color:var(--accent);}
+  .progress .bar{height:10px; cursor:pointer; background:var(--card2); border-radius:6px; overflow:hidden; margin:8px 0 4px;}
+  .progress .bar.seek{touch-action:manipulation;}
+  .btn-danger{background:transparent; color:var(--accent); font-size:15px; padding:12px; width:100%; border:1px solid #3a2a33;}
+  .progress .fill{height:100%; width:0; background:var(--accent); transition:width .4s linear;}
+  .spk-row{display:flex; align-items:center; gap:6px; padding:3px 0;}
+  .controls{display:flex; gap:10px;}
+  .controls button{flex:1; font-size:26px; padding:14px; background:var(--card2); border-radius:14px;}
+  .controls button.play{background:var(--accent);}
+  input[type=range]{width:100%; accent-color:var(--accent);}
+  input[type=file]{display:none;}
+  .status-dot{display:inline-block; width:10px; height:10px; border-radius:50%; background:var(--muted); margin-right:6px;}
+  .status-dot.ok{background:var(--ok);}
+  .qr{display:block; margin:10px auto; border-radius:12px; background:#fff; padding:8px; width:180px; height:180px;}
+  #setup-overlay{position:fixed; inset:0; background:var(--bg); z-index:50; padding:24px; overflow:auto; display:none;}
+  #setup-overlay code{background:var(--card2); padding:2px 6px; border-radius:6px; font-size:13px; display:inline-block; word-break:break-all;}
+  a{color:var(--accent2);}
+  .toast{position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--card2);
+    padding:12px 20px; border-radius:12px; font-size:14px; opacity:0; transition:opacity .3s; pointer-events:none; z-index:99; max-width:90%;}
+  .toast.show{opacity:1;}
+  #dbg{position:fixed; left:0; right:0; bottom:0; max-height:32vh; overflow:auto; background:#0c0c12; border-top:1px solid #2c2c3c;
+    font-family:ui-monospace,Menlo,Consolas,monospace; font-size:11px; line-height:1.5; padding:6px 10px 10px; z-index:80; display:none;}
+  #dbg.show{display:block;}
+  #dbg .l{color:var(--muted); white-space:pre-wrap; word-break:break-word;}
+  #dbg .l.err{color:#ff6b6b;} #dbg .l.ok{color:var(--ok);} #dbg .l.warn{color:var(--accent2);}
+  #dbg-toggle{position:fixed; right:10px; bottom:10px; z-index:81; background:var(--card2); color:var(--muted);
+    border-radius:10px; padding:8px 12px; font-size:12px;}
+</style>
+</head>
+<body>
+
+<!-- ============ НАСТРОЙКА FIREBASE ============ -->
+<script>
+// Конфиг веб-приложения Firebase. apiKey здесь — НЕ секрет: у Firebase Web
+// он публичный по дизайну (идентификатор проекта, а не пароль). Безопасность
+// обеспечивают правила базы/Storage (см. database.rules.json, storage.rules),
+// а не сокрытие ключа. Поэтому конфиг спокойно лежит в статике на GitHub Pages.
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyCGS2oYUCSNoDVJkRBBhy5OaKB9Ndltezk",
+  authDomain: "party-speakers.firebaseapp.com",
+  projectId: "party-speakers",
+  databaseURL: "https://party-speakers-default-rtdb.europe-west1.firebasedatabase.app",
+  storageBucket: "party-speakers.firebasestorage.app",
+  messagingSenderId: "110690393103",
+  appId: "1:110690393103:web:78a72284e1be3dbc71d77a"
+};
+const START_DELAY_MS = 2500;      // отложенный старт: команда играть «через 2,5 с серверного времени»
+const DRIFT_CHECK_MS = 10000;     // как часто сверяем позицию
+const DRIFT_SOFT_S   = 0.045;     // > 45 мс — мягкая коррекция скоростью
+const DRIFT_HARD_S   = 0.30;      // > 300 мс — жёсткий перезапуск с нужной позиции
+const FADE_S         = 0.02;      // 20 мс фейд-ин/аут — чтобы пересинхронизация не щёлкала
+const MAX_FILE_MB    = 25;
+const CHUNK_CHARS    = 8000000;   // куски base64 по ~8 млн символов: с запасом ниже лимита БД в 10 МБ на запись
+</script>
+
+<div id="setup-overlay">
+  <h1><span class="logo">Party</span>Speakers</h1>
+  <p>Прототип не настроен. Нужно 5 минут:</p>
+  <ol style="line-height:1.7; font-size:15px;">
+    <li>Firebase → новый проект → Realtime Database (europe-west1).</li>
+    <li>Правила на время теста: <code>{".read": true, ".write": true}</code></li>
+    <li>В начале этого файла впишите <code>apiKey</code> и <code>databaseURL</code>.</li>
+    <li>Выложите файл на GitHub Pages и откройте с нескольких телефонов.</li>
+  </ol>
+</div>
+
+<!-- ============ ЭКРАН: СТАРТ ============ -->
+<div class="screen active" id="scr-home">
+  <h1><span class="logo">Party</span>Speakers</h1>
+  <p class="sub">Нет колонки? Есть 20 телефонов.<br>Один хост — все остальные играют в такт.</p>
+  <button class="btn-main" onclick="createParty()">Создать вечеринку</button>
+  <button class="btn-second" id="btn-resume" style="display:none" onclick="resumeHost()"></button>
+  <div class="card">
+    <p class="muted center" style="margin-top:0">Подключиться к вечеринке</p>
+    <input type="tel" id="join-code" maxlength="4" placeholder="КОД" inputmode="numeric">
+    <div style="height:10px"></div>
+    <button class="btn-second" onclick="joinParty()">Стать колонкой 🔊</button>
+  </div>
+</div>
+
+<!-- ============ ЭКРАН: ХОСТ ============ -->
+<div class="screen" id="scr-host">
+  <p class="sub" style="margin:0">Код вечеринки</p>
+  <div class="code-big" id="host-code">— — — —</div>
+  <img class="qr" id="host-qr" alt="QR для гостей">
+  <p class="muted center" id="host-speakers" style="margin-bottom:4px">Колонок подключено: 0</p>
+  <div id="host-speaker-list" class="muted" style="font-size:13px; max-width:320px; margin:0 auto"></div>
+
+  <div class="card">
+    <div class="controls">
+      <button onclick="hostPrev()">⏮</button>
+      <button class="play" id="btn-playpause" onclick="hostPlayPause()">▶️</button>
+      <button onclick="hostNext()">⏭</button>
+    </div>
+    <div style="height:10px"></div>
+    <p class="muted center" id="host-nowplaying">Загрузите треки и нажмите play</p>
+    <div id="host-progress" class="progress" style="display:none">
+      <div class="bar seek" id="host-progress-bar" onclick="hostSeek(event)" title="Нажмите, чтобы перемотать"><div class="fill" id="host-progress-fill"></div></div>
+      <div class="row" style="font-size:12px"><span class="muted" id="host-progress-cur">0:00</span><span class="muted" id="host-progress-dur" style="text-align:right">0:00</span></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <label for="file-input"><div class="btn-second" style="text-align:center">+ Добавить MP3 с телефона</div></label>
+    <input type="file" id="file-input" accept="audio/*" multiple onchange="uploadFiles(this.files)">
+    <div id="playlist"></div>
+  </div>
+
+  <div class="card">
+    <p class="muted" style="margin:0 0 6px">Мой телефон тоже колонка</p>
+    <div class="row">
+      <button class="btn-second" id="host-self-speaker" onclick="toggleSelfSpeaker()">Включить звук у себя</button>
+    </div>
+  </div>
+
+  <button class="btn-danger" onclick="endParty()">Завершить вечеринку и удалить музыку</button>
+  <p class="muted center" style="margin-top:-6px">Не блокируйте экран хоста: он переключает треки для всех.</p>
+</div>
+
+<!-- ============ ЭКРАН: КОЛОНКА ============ -->
+<div class="screen" id="scr-speaker">
+  <p class="sub" style="margin:0">Вечеринка <b id="spk-code"></b></p>
+  <div class="speaker-wrap">
+    <div class="speaker-btn" id="spk-btn" onclick="speakerTap()">🔊</div>
+    <p class="muted center" id="spk-status">Нажмите на динамик, чтобы включиться</p>
+    <p class="center" id="spk-track" style="font-weight:600; color:var(--accent2); min-height:20px; margin:0"></p>
+  </div>
+  <div class="card">
+    <p class="muted" style="margin:0">Громкость</p>
+    <input type="range" id="spk-vol" min="0" max="100" value="100" oninput="setVolume(this.value)">
+    <p class="muted" style="margin:10px 0 0">Точная подстройка: <span id="nudge-val">0</span> мс
+      <br><span style="font-size:12px">звук отстаёт от соседей → влево, спешит → вправо</span></p>
+    <input type="range" id="spk-nudge" min="-200" max="200" value="0" step="5" oninput="setNudge(this.value)">
+  </div>
+  <p class="muted center">Не блокируйте экран — телефон сейчас работает колонкой.<br>
+  Нет звука? Выключите беззвучный режим (переключатель сбоку) и прибавьте громкость кнопками.</p>
+</div>
+
+<div class="toast" id="toast"></div>
+<button id="dbg-toggle" onclick="document.getElementById('dbg').classList.toggle('show')">🐞 лог</button>
+<div id="dbg"></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script>
+"use strict";
+// ---------- общий каркас ----------
+let db=null, partyCode=null, role=null;
+let clockOffset=0, clockReady=false; // serverTime - localTime (мс)
+let audioCtx=null, gainNode=null, masterVol=1;
+let nudgeMs = parseInt(localStorage.getItem('ps_nudge')||'0');
+let buffers={};                    // trackId -> AudioBuffer
+let rawTracks={};                  // trackId -> {name, order}
+let curState=null;                 // последний state из базы
+let playingSrc=null, playEnv=null, playInfo=null; // playInfo: {trackId, ctxStart, posAtStart, rate}
+let speakerOn=false, myUid='u'+Math.random().toString(36).slice(2,9);
+let myName = localStorage.getItem('ps_name') || ('Колонка '+myUid.slice(-3).toUpperCase());
+let driftTimer=null, heartbeatTimer=null, hostProgTimer=null;
+
+function $(id){return document.getElementById(id);}
+function show(id){document.querySelectorAll('.screen').forEach(s=>s.classList.remove('active')); $(id).classList.add('active');}
+function toast(msg){const t=$('toast'); t.textContent=msg; t.classList.add('show'); setTimeout(()=>t.classList.remove('show'),3000);}
+function serverNow(){return Date.now()+clockOffset;}
+function escapeHtml(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function fmtTime(s){s=Math.max(0,Math.floor(s||0)); return Math.floor(s/60)+':'+('0'+(s%60)).slice(-2);}
+// ---------- экранный лог диагностики ----------
+function dbg(msg, cls){
+  try{
+    const box=$('dbg'); if(!box) return;
+    const d=new Date(); const t=('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2)+':'+('0'+d.getSeconds()).slice(-2);
+    const div=document.createElement('div'); div.className='l'+(cls?' '+cls:''); div.textContent=t+'  '+msg;
+    box.appendChild(div); box.scrollTop=box.scrollHeight;
+    while(box.children.length>200) box.removeChild(box.firstChild);
+  }catch(e){}
+}
+window.addEventListener('error', e=>dbg('JS ERROR: '+(e.message||e), 'err'));
+window.addEventListener('unhandledrejection', e=>dbg('PROMISE ERROR: '+(e.reason&&e.reason.message||e.reason), 'err'));
+const APP_VERSION='v5 (автопереключение, память, возврат хоста, перемотка)';
+document.addEventListener('DOMContentLoaded', ()=>dbg('версия приложения: '+APP_VERSION,'ok'));
+
+function initFirebase(){
+  if(!FIREBASE_CONFIG.databaseURL || FIREBASE_CONFIG.databaseURL.includes('ВПИШИ')){
+    $('setup-overlay').style.display='block'; return false;
+  }
+  firebase.initializeApp(FIREBASE_CONFIG);
+  db=firebase.database();
+  db.ref('.info/serverTimeOffset').on('value', s=>{
+    const v = s.val()||0;
+    // Сглаживаем (EMA): резкие скачки оценки сдвига не должны дёргать синхронизацию.
+    clockOffset = clockReady ? clockOffset*0.7 + v*0.3 : v;
+    clockReady = true;
+    dbg('сдвиг часов относительно сервера: '+Math.round(clockOffset)+' мс');
+  });
+  db.ref('.info/connected').on('value', s=>{ dbg('связь с базой: '+(s.val()?'есть':'нет'), s.val()?'ok':'err'); });
+  return true;
+}
+
+let audioUnlocked=false;
+function ensureAudio(){
+  // iOS: просим систему считать нас «музыкой» — тогда беззвучный режим не глушит звук (iOS 17+)
+  try{ if('audioSession' in navigator && navigator.audioSession.type!=='playback'){ navigator.audioSession.type='playback'; dbg('audioSession=playback: играем даже в беззвучном режиме','ok'); } }catch(e){}
+  if(!audioCtx){
+    audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+    gainNode=audioCtx.createGain(); gainNode.connect(audioCtx.destination);
+    dbg('AudioContext создан, state='+audioCtx.state);
+  }
+  // Разблокировка на мобильных: проигрываем короткий бесшумный буфер В МОМЕНТ касания.
+  if(!audioUnlocked){
+    try{
+      const b=audioCtx.createBuffer(1,1,22050);
+      const s=audioCtx.createBufferSource(); s.buffer=b; s.connect(audioCtx.destination); s.start(0);
+      audioUnlocked=true;
+    }catch(e){ dbg('unlock fail: '+e.message,'warn'); }
+  }
+  if(audioCtx.state==='suspended'){
+    audioCtx.resume().then(()=>{
+      dbg('AudioContext resumed, state='+audioCtx.state,'ok');
+      onStateChange();   // если музыка уже идёт — стартуем ПОСЛЕ пробуждения, а не в спящем контексте
+    }).catch(e=>dbg('resume fail: '+e.message,'err'));
+  }
+}
+
+async function requestWakeLock(){
+  try{ if('wakeLock' in navigator) await navigator.wakeLock.request('screen'); }catch(e){}
+}
+
+// ---------- создание / вход ----------
+const HOST_KEY='ps_host';   // код вечеринки, которую создал этот телефон: чтобы вернуться после перезагрузки
+let meRef=null, partyOver=false;
+
+async function createParty(){
+  if(!db) return;
+  let code=null;
+  // Код не должен совпасть с чужой идущей вечеринкой: занимаем его транзакцией (раньше set() затирал чужую).
+  for(let i=0;i<15 && !code;i++){
+    const c=''+Math.floor(1000+Math.random()*9000);
+    try{
+      const r=await db.ref('parties/'+c+'/meta').transaction(cur=> cur===null ? {createdAt:Math.round(serverNow())} : undefined);
+      if(r.committed) code=c;
+    }catch(e){ dbg('не удалось занять код '+c+': '+(e&&e.message||e),'warn'); }
+  }
+  if(!code){ toast('Не получилось создать вечеринку. Проверьте интернет.'); return; }
+  localStorage.setItem(HOST_KEY, code);
+  enterHost(code);
+}
+
+function enterHost(code){
+  partyCode=code; role='host';
+  $('host-code').textContent = partyCode.split('').join(' ');
+  const link = location.origin+location.pathname+'?p='+partyCode;
+  $('host-qr').src = 'https://api.qrserver.com/v1/create-qr-code/?size=180x180&data='+encodeURIComponent(link);
+  listenParty();
+  show('scr-host');
+  requestWakeLock();
+  if(!hostProgTimer) hostProgTimer=setInterval(hostTick, 500);
+}
+
+function resumeHost(){
+  const code=localStorage.getItem(HOST_KEY);
+  if(code) enterHost(code);
+}
+
+async function checkResume(){
+  const code=localStorage.getItem(HOST_KEY);
+  if(!code || !/^\d{4}$/.test(code)) return;
+  try{
+    const s=await db.ref('parties/'+code+'/meta').get();
+    if(!s.exists()){ localStorage.removeItem(HOST_KEY); return; }
+    const b=$('btn-resume'); b.textContent='Вернуться к своей вечеринке '+code; b.style.display='block';
+  }catch(e){ dbg('не проверил прошлую вечеринку: '+(e&&e.message||e),'warn'); }
+}
+
+async function endParty(){
+  if(!confirm('Завершить вечеринку? Музыка удалится, колонки отключатся.')) return;
+  const code=partyCode;
+  try{
+    await db.ref('parties/'+code+'/state').set({action:'stop', trackId:'', seekOffset:0, startAt:0});
+    await db.ref('parties/'+code+'/trackdata').remove();   // сначала тяжёлые данные
+    await db.ref('parties/'+code).remove();
+  }catch(e){ toast('Не удалось удалить: '+(e&&e.message||e)); return; }
+  localStorage.removeItem(HOST_KEY);
+  location.href = location.pathname;   // чистый старт
+}
+
+function joinParty(codeFromUrl){
+  if(!db) return;
+  const code = codeFromUrl || $('join-code').value.trim();
+  if(!/^\d{4}$/.test(code)){ toast('Введите код из 4 цифр'); return; }
+  db.ref('parties/'+code+'/meta').get().then(s=>{
+    if(!s.exists()){ toast('Вечеринка с таким кодом не найдена'); return; }
+    partyCode=code; role='speaker';
+    $('spk-code').textContent=code;
+    listenParty();
+    meRef=db.ref('parties/'+partyCode+'/speakers/'+myUid);
+    // После каждого переподключения заново вешаем onDisconnect: он срабатывает один раз.
+    db.ref('.info/connected').on('value', c=>{ if(c.val() && !partyOver){ meRef.onDisconnect().remove(); speakerBeat(); } });
+    heartbeatTimer=setInterval(speakerBeat,15000);
+    // Хост завершил вечеринку — выключаемся.
+    db.ref('parties/'+partyCode+'/meta').on('value', m=>{ if(!m.exists()) partyEnded(); });
+    show('scr-speaker');
+  }).catch(e=>toast('Нет связи с сервером: '+(e&&e.message||e)));
+}
+function speakerBeat(){
+  if(!meRef || partyOver) return;
+  meRef.set({lastSeen:firebase.database.ServerValue.TIMESTAMP, on:speakerOn, name:myName, nudge:nudgeMs});
+}
+function partyEnded(){
+  if(partyOver) return;
+  partyOver=true; speakerOn=false; stopLocal();
+  if(heartbeatTimer){ clearInterval(heartbeatTimer); heartbeatTimer=null; }
+  if(meRef){ try{ meRef.onDisconnect().cancel(); meRef.remove(); }catch(e){} }
+  $('spk-btn').classList.remove('on','playing');
+  $('spk-status').textContent='Хост завершил вечеринку. Спасибо, что играли!';
+  $('spk-track').textContent='';
+  dbg('вечеринка завершена хостом','warn');
+}
+
+// ---------- подписки на базу ----------
+function listenParty(){
+  const base='parties/'+partyCode;
+  const onTrackMeta=s=>{
+    const v=s.val(); if(!v) return;
+    rawTracks[s.key]={name:v.name, order:v.order, chunks:v.chunks||0, inline:!v.chunks && !!v.data, duration:v.duration||0};
+    afterTracksChanged();
+  };
+  db.ref(base+'/tracks').on('child_added', onTrackMeta);
+  db.ref(base+'/tracks').on('child_changed', onTrackMeta);   // переименование, порядок, длительность
+  db.ref(base+'/tracks').on('child_removed', s=>{
+    delete rawTracks[s.key]; delete buffers[s.key];
+    afterTracksChanged();
+  });
+  db.ref(base+'/state').on('value', s=>{
+    curState=s.val();
+    if(curState) dbg('получена команда: '+curState.action+(curState.trackId?' · трек '+(rawTracks[curState.trackId]?rawTracks[curState.trackId].name:curState.trackId):''));
+    syncBuffers();
+    onStateChange();
+    if(role==='host') renderHostState(); else updateSpeakerTrack();
+  });
+  if(role==='host'){
+    db.ref(base+'/speakers').on('value', s=>{
+      let n=0; const now=serverNow(); const rows=[];
+      s.forEach(c=>{
+        const v=c.val()||{}; const alive = now-(v.lastSeen||0)<45000;
+        if(v.on && alive) n++;
+        if(alive) rows.push({name:v.name||('Колонка '+c.key.slice(-3)), on:!!v.on, nudge:v.nudge||0});
+      });
+      $('host-speakers').textContent='Колонок подключено: '+n;
+      $('host-speaker-list').innerHTML = rows.length
+        ? rows.map(r=>`<div class="spk-row"><span class="status-dot ${r.on?'ok':''}"></span>${escapeHtml(r.name)}${r.nudge?` <span class="muted">(${r.nudge>0?'+':''}${r.nudge} мс)</span>`:''}</div>`).join('')
+        : '<span class="muted">Пока никто не подключился</span>';
+    });
+  }
+}
+function afterTracksChanged(){
+  computeOrder();
+  syncBuffers();
+  if(role==='host') renderPlaylist(); else updateSpeakerTrack();
+}
+
+// ---------- треки: скачиваем и держим в памяти только нужные ----------
+let trackOrder=[]; let uploadCounter=0;
+const loading={};   // trackId -> true, пока качаем/декодируем
+function computeOrder(){ trackOrder=Object.keys(rawTracks).sort((a,b)=>rawTracks[a].order-rawTracks[b].order); }
+function nextTrackId(id){
+  if(!trackOrder.length) return null;
+  const i=trackOrder.indexOf(id);
+  return trackOrder[(i<0?0:i+1)%trackOrder.length];
+}
+function trackDuration(id){ return (buffers[id]&&buffers[id].duration) || (rawTracks[id]&&rawTracks[id].duration) || 0; }
+
+// Раскодированная песня занимает десятки МБ, и плейлист из 10+ треков ронял вкладку
+// на телефонах. Поэтому в памяти только текущий и следующий трек.
+function wantedTracks(){
+  const want=new Set();
+  const cur = curState && curState.trackId && rawTracks[curState.trackId] ? curState.trackId : trackOrder[0];
+  if(!cur) return want;
+  if(role==='speaker' || speakerOn){
+    want.add(cur);
+    const n=nextTrackId(cur); if(n) want.add(n);
+  }else if(role==='host' && !trackDuration(cur)){
+    want.add(cur);   // старый трек без записанной длительности: хосту нужно её узнать
+  }
+  return want;
+}
+function syncBuffers(){
+  if(!partyCode) return;
+  const want=wantedTracks();
+  Object.keys(buffers).forEach(id=>{ if(!want.has(id)) delete buffers[id]; });
+  want.forEach(id=>{ if(!buffers[id] && !loading[id]) loadTrack(id); });
+}
+async function loadTrack(id){
+  const t=rawTracks[id]; if(!t) return;
+  loading[id]=true;
+  const base='parties/'+partyCode;
+  try{
+    let b64='';
+    if(t.chunks){
+      dbg('скачиваю трек «'+t.name+'» ('+t.chunks+' ч.)…');
+      for(let i=0;i<t.chunks;i++){
+        const s=await db.ref(base+'/trackdata/'+id+'/'+i).get();
+        b64 += s.val()||'';
+      }
+    }else if(t.inline){
+      b64 = (await db.ref(base+'/tracks/'+id+'/data').get()).val()||'';
+    }
+    if(!b64){ dbg('нет данных трека «'+t.name+'» в базе','err'); return; }
+    const buf=await decodeB64(b64);
+    if(!rawTracks[id]) return;   // трек успели удалить
+    if(!wantedTracks().has(id)){ dbg('трек «'+t.name+'» уже не нужен, не держу в памяти'); return; }
+    buffers[id]=buf;
+    dbg('трек готов: '+t.name+' ('+buf.duration.toFixed(1)+'с)','ok');
+    if(role==='host' && !rawTracks[id].duration) db.ref(base+'/tracks/'+id+'/duration').set(Math.round(buf.duration*1000)/1000);
+    if(role==='host') renderPlaylist();
+    if(curState && curState.trackId===id) onStateChange();
+  }catch(e){
+    dbg('ошибка трека «'+t.name+'»: '+(e&&e.message||e),'err');
+  }finally{
+    delete loading[id];
+  }
+}
+function decodeB64(b64){
+  ensureAudioSilent();
+  const bin=atob(b64); const arr=new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++) arr[i]=bin.charCodeAt(i);
+  dbg('декодирую трек ('+Math.round(bin.length/1024)+' КБ)…');
+  return decodeBytes(arr.buffer);
+}
+function decodeBytes(ab){
+  ensureAudioSilent();
+  return new Promise((res,rej)=>{
+    let done=false;
+    const ok=b=>{ if(!done){ done=true; res(b); } };
+    const err=e=>{ if(!done){ done=true; rej(e||new Error('не удалось декодировать')); } };
+    // промис-форма (новые браузеры) + колбэки (старый Safari); срабатывает один раз
+    const p=audioCtx.decodeAudioData(ab, ok, err);
+    if(p&&p.then) p.then(ok,err);
+  });
+}
+function ensureAudioSilent(){ // контекст нужен для decode даже до жеста
+  if(!audioCtx){
+    audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+    gainNode=audioCtx.createGain(); gainNode.connect(audioCtx.destination);
+  }
+}
+
+// ---------- ядро синхронизации ----------
+function outputLatencyS(){
+  if(!audioCtx) return 0;
+  return audioCtx.outputLatency || audioCtx.baseLatency || 0;
+}
+
+// atCtxTime: если задано и в будущем — текущий трек доигрывает до этого момента и гаснет
+// ровно к старту следующего (переход без паузы).
+function stopLocal(atCtxTime){
+  if(playingSrc){
+    const s=playingSrc, e=playEnv;
+    try{
+      if(e && audioCtx && audioCtx.state==='running'){
+        const t=Math.max(audioCtx.currentTime, (atCtxTime||0)-FADE_S);
+        e.gain.cancelScheduledValues(t);
+        e.gain.setValueAtTime(e.gain.value, t);
+        e.gain.linearRampToValueAtTime(0, t+FADE_S);   // короткий фейд-аут без щелчка
+        s.stop(t+FADE_S+0.02);
+      }else{ s.stop(); }
+    }catch(err){}
+    playingSrc=null;
+  }
+  playEnv=null;
+  playInfo=null;
+  if(driftTimer){ clearInterval(driftTimer); driftTimer=null; }
+  updateSpeakerVisual(false);
+}
+
+function onStateChange(){
+  const st=curState;
+  if(!st || st.action!=='play'){ stopLocal(); return; }
+  if(!speakerOn){ stopLocal(); return; }
+  const buf=buffers[st.trackId];
+  if(!buf){ dbg('команда «играть», но трек ещё не готов — жду загрузки','warn'); return; }
+  if(audioCtx && audioCtx.state==='suspended'){ dbg('звук ещё спит — пробуждаю','warn'); ensureAudio(); return; }
+  startSynced(st, buf);
+}
+
+function startSynced(st, buf){
+  ensureAudio();
+  // где должен быть трек прямо сейчас по серверным часам
+  const elapsedS = (serverNow() - st.startAt)/1000;           // может быть <0: старт в будущем
+  const targetPos = st.seekOffset + Math.max(0, elapsedS);
+  if(targetPos >= buf.duration){ stopLocal(); return; }       // трек уже кончился
+  const nudgeS = nudgeMs/1000;
+
+  let startCtxTime, startPos;
+  if(elapsedS < 0){
+    // старт в будущем: планируем по аудиочасам с точностью до сэмпла
+    const when = audioCtx.currentTime + (-elapsedS) - outputLatencyS() - nudgeS;
+    startCtxTime = Math.max(when, audioCtx.currentTime);
+    startPos = st.seekOffset;
+  }else{
+    // подключились посреди трека: входим с нужной позиции
+    startCtxTime = audioCtx.currentTime;
+    startPos = Math.min(targetPos + outputLatencyS() + nudgeS, buf.duration-0.05);
+  }
+  // Новый трек стартует позже — пусть текущий доиграет до этого момента.
+  stopLocal(elapsedS < 0 ? startCtxTime : 0);
+
+  const src=audioCtx.createBufferSource();
+  src.buffer=buf;
+  const env=audioCtx.createGain();     // индивидуальный envelope на этот проигрыш (для фейдов)
+  env.connect(gainNode); src.connect(env);
+  src.start(startCtxTime, startPos);
+  // фейд-ин: жёсткая пересинхронизация/вход посреди трека не даёт щелчка
+  env.gain.setValueAtTime(0, startCtxTime);
+  env.gain.linearRampToValueAtTime(1, startCtxTime + FADE_S);
+  playInfo={trackId:st.trackId, ctxStart:startCtxTime, posAtStart:startPos, rate:1};
+
+  playingSrc=src; playEnv=env;
+  updateSpeakerVisual(true);
+  dbg('▶ играю «'+(rawTracks[st.trackId]?rawTracks[st.trackId].name:'')+'» с позиции '+playInfo.posAtStart.toFixed(2)+'с','ok');
+  driftTimer=setInterval(checkDrift, DRIFT_CHECK_MS);
+  setTimeout(checkDrift, 1500 + Math.max(0,-elapsedS)*1000);   // ранняя первая сверка после фактического старта
+}
+
+function currentLocalPos(){
+  if(!playInfo) return null;
+  return playInfo.posAtStart + (audioCtx.currentTime - playInfo.ctxStart)*playInfo.rate;
+}
+
+function checkDrift(){
+  const st=curState;
+  if(!st || st.action!=='play' || !playingSrc || !playInfo) return;
+  if(audioCtx.currentTime < playInfo.ctxStart) return;   // ещё не стартовали
+  const target = st.seekOffset + (serverNow()-st.startAt)/1000 + nudgeMs/1000;
+  const actual = currentLocalPos();
+  if(actual==null) return;
+  const diff = actual - target;   // >0 — спешим, <0 — отстаём
+  if(Math.abs(diff) > DRIFT_HARD_S){
+    startSynced(st, buffers[st.trackId]);            // жёстко пересаживаемся
+  }else if(Math.abs(diff) > DRIFT_SOFT_S){
+    // мягко: меняем скорость на 0.5% так, чтобы за ~diff/0.005 секунд догнать
+    const rate = diff>0 ? 0.995 : 1.005;
+    const secs = Math.min(Math.abs(diff)/0.005, 8);
+    const src=playingSrc;
+    // фиксируем позицию на момент смены скорости
+    playInfo={...playInfo, posAtStart:actual, ctxStart:audioCtx.currentTime, rate:rate};
+    src.playbackRate.setValueAtTime(rate, audioCtx.currentTime);
+    src.playbackRate.setValueAtTime(1, audioCtx.currentTime+secs);
+    setTimeout(()=>{ if(playingSrc===src && playInfo){ playInfo={...playInfo, posAtStart:currentLocalPos(), ctxStart:audioCtx.currentTime, rate:1}; } }, secs*1000+50);
+  }
+}
+
+// ---------- хост: управление ----------
+function renderPlaylist(){
+  computeOrder();
+  const cur = curState && curState.trackId;
+  $('playlist').innerHTML = trackOrder.map((id,i)=>{
+    const d=trackDuration(id);
+    return `<div class="track ${id===cur?'current':''}">
+       <span class="name">${escapeHtml(rawTracks[id].name)}</span>
+       <span class="muted">${d?fmtTime(d):'…'}</span>
+       <button title="Вверх" onclick="moveTrack('${id}',-1)" ${i===0?'disabled':''}>▲</button>
+       <button title="Вниз" onclick="moveTrack('${id}',1)" ${i===trackOrder.length-1?'disabled':''}>▼</button>
+       <button title="Играть" onclick="hostPlayTrack('${id}')">▶</button>
+       <button class="del" title="Удалить" onclick="deleteTrack('${id}')">✕</button>
+     </div>`;}).join('');
+}
+function moveTrack(id, dir){
+  const i=trackOrder.indexOf(id), j=i+dir;
+  if(i<0 || j<0 || j>=trackOrder.length) return;
+  const a=trackOrder[i], b=trackOrder[j];
+  const oa=rawTracks[a].order, ob=rawTracks[b].order;
+  // меняем местами порядковые номера — обновится у всех через child_changed
+  db.ref('parties/'+partyCode+'/tracks/'+a+'/order').set(ob);
+  db.ref('parties/'+partyCode+'/tracks/'+b+'/order').set(oa);
+}
+async function deleteTrack(id){
+  const name=rawTracks[id] ? rawTracks[id].name : '';
+  const isCur = curState && curState.trackId===id;
+  if(isCur){
+    if(trackOrder.length>1) hostNext();               // переключиться на другой трек
+    else setState({action:'stop', trackId:'', seekOffset:0, startAt:0});
+  }
+  try{
+    await db.ref('parties/'+partyCode+'/trackdata/'+id).remove();
+    await db.ref('parties/'+partyCode+'/tracks/'+id).remove();
+    toast('Удалён: '+name);
+  }catch(e){ toast('Не удалось удалить: '+(e&&e.message||e)); }
+}
+function hostPos(st){
+  if(!st) return 0;
+  return st.action==='play' ? st.seekOffset + (serverNow()-st.startAt)/1000 : st.seekOffset;
+}
+function updateHostProgress(){
+  const box=$('host-progress'); if(!box) return;
+  const st=curState;
+  const dur = st && st.trackId ? trackDuration(st.trackId) : 0;
+  if(!(st && (st.action==='play' || st.action==='pause') && dur)){ box.style.display='none'; return; }
+  const pos=Math.max(0, Math.min(hostPos(st), dur));
+  box.style.display='block';
+  $('host-progress-fill').style.width=(pos/dur*100)+'%';
+  $('host-progress-cur').textContent=fmtTime(pos);
+  $('host-progress-dur').textContent=fmtTime(dur);
+}
+// Хост сам переключает треки по часам — даже если звук на его телефоне выключен
+// (раньше плейлист останавливался после первого трека, если хост не был колонкой).
+let autoNextFor=null;
+function hostTick(){
+  updateHostProgress();
+  const st=curState;
+  if(!(st && st.action==='play')) return;
+  const dur=trackDuration(st.trackId); if(!dur) return;
+  const left=dur-hostPos(st);
+  const key=st.trackId+'@'+st.startAt;
+  // За ~3 с до конца ставим следующий трек ровно на момент окончания текущего — без паузы.
+  if(left <= START_DELAY_MS/1000 + 0.5 && autoNextFor!==key){
+    autoNextFor=key;
+    const next=nextTrackId(st.trackId);
+    if(!next) return;
+    const endAt = st.startAt + (dur - st.seekOffset)*1000;
+    setState({action:'play', trackId:next, seekOffset:0, startAt:Math.round(Math.max(endAt, serverNow()+800))});
+  }
+}
+function hostSeek(ev){
+  const st=curState; if(!st || !st.trackId) return;
+  const dur=trackDuration(st.trackId); if(!dur) return;
+  const r=ev.currentTarget.getBoundingClientRect();
+  const pos=Math.max(0, Math.min(dur-1, (ev.clientX-r.left)/r.width*dur));
+  if(st.action==='play') hostPlayTrack(st.trackId, pos);
+  else setState({action:'pause', trackId:st.trackId, seekOffset:pos, startAt:0});
+}
+function renderHostState(){
+  renderPlaylist();
+  const st=curState;
+  if(st && st.action==='play' && rawTracks[st.trackId]){
+    $('btn-playpause').textContent='⏸';
+    $('host-nowplaying').textContent='Играет: '+rawTracks[st.trackId].name;
+  }else{
+    $('btn-playpause').textContent='▶️';
+    $('host-nowplaying').textContent = st && st.action==='pause' && rawTracks[st.trackId] ? 'Пауза: '+rawTracks[st.trackId].name : 'Загрузите треки и нажмите play';
+  }
+}
+
+async function uploadFiles(files){
+  const list=[...files];
+  dbg('выбрано файлов: '+list.length);
+  // Грузим ПОСЛЕДОВАТЕЛЬНО — параллельные большие записи в RTDB часто срываются.
+  for(const f of list){
+    if(f.size > MAX_FILE_MB*1024*1024){
+      dbg('пропущен '+f.name+' — '+(f.size/1048576).toFixed(1)+' МБ > лимита '+MAX_FILE_MB+' МБ','warn');
+      toast(f.name+': больше '+MAX_FILE_MB+' МБ. Возьмите файл покороче/полегче.');
+      continue;
+    }
+    try{
+      // Сначала проверяем, что это вообще звук, и узнаём длительность (по ней хост переключает треки).
+      let durationS=0;
+      try{ durationS=(await decodeBytes(await f.arrayBuffer())).duration; }
+      catch(e){ toast(f.name+': не получается прочитать как музыку, пропускаю'); dbg('не аудио: '+f.name,'warn'); continue; }
+      dbg('читаю '+f.name+' ('+(f.size/1048576).toFixed(1)+' МБ, '+fmtTime(durationS)+')…');
+      toast('Загружаю '+f.name+'…');
+      const b64=await new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result.split(',')[1]); r.onerror=()=>rej(r.error); r.readAsDataURL(f); });
+      // Режем на куски: лимит базы 10 МБ на одну запись, а base64 на треть больше файла.
+      const id=db.ref('parties/'+partyCode+'/tracks').push().key;
+      const nChunks=Math.ceil(b64.length/CHUNK_CHARS);
+      for(let i=0;i<nChunks;i++){
+        dbg('загружаю '+f.name+': часть '+(i+1)+' из '+nChunks+'…');
+        await db.ref('parties/'+partyCode+'/trackdata/'+id+'/'+i).set(b64.slice(i*CHUNK_CHARS,(i+1)*CHUNK_CHARS));
+      }
+      await db.ref('parties/'+partyCode+'/tracks/'+id).set({
+        name:f.name.replace(/\.[^.]+$/,''), order:Date.now()+(uploadCounter++), chunks:nChunks, size:f.size,
+        duration:Math.round(durationS*1000)/1000
+      });
+      dbg('загружен: '+f.name,'ok'); toast('Загружен: '+f.name);
+    }catch(e){
+      dbg('ОШИБКА загрузки '+f.name+': '+(e&&e.message||e),'err');
+      toast('Ошибка загрузки '+f.name+': '+(e&&e.message||e));
+    }
+  }
+  $('file-input').value='';   // сброс, чтобы можно было добавлять по одному
+}
+
+function setState(obj){ db.ref('parties/'+partyCode+'/state').set(obj); }
+
+function hostPlayTrack(id, seek=0){
+  setState({action:'play', trackId:id, seekOffset:seek, startAt: Math.round(serverNow()+START_DELAY_MS)});
+}
+function hostPlayPause(){
+  const st=curState;
+  if(st && st.action==='play'){
+    setState({action:'pause', trackId:st.trackId, seekOffset:Math.max(0,hostPos(st)), startAt:0});
+  }else if(st && st.action==='pause' && rawTracks[st.trackId]){
+    hostPlayTrack(st.trackId, st.seekOffset);
+  }else if(trackOrder.length){
+    hostPlayTrack(trackOrder[0]);
+  }
+}
+function hostStep(dir){
+  if(!trackOrder.length) return;
+  const cur = curState ? trackOrder.indexOf(curState.trackId) : -1;
+  const next = ((cur<0?0:cur+dir)+trackOrder.length)%trackOrder.length;
+  hostPlayTrack(trackOrder[next]);
+}
+function hostNext(){ hostStep(1); }
+function hostPrev(){ hostStep(-1); }
+
+function toggleSelfSpeaker(){
+  ensureAudio(); requestWakeLock();
+  speakerOn=!speakerOn;
+  $('host-self-speaker').textContent = speakerOn?'Выключить звук у себя':'Включить звук у себя';
+  syncBuffers();
+  onStateChange();
+}
+
+// ---------- колонка ----------
+function speakerTap(){
+  dbg('касание динамика');
+  if(partyOver) return;
+  ensureAudio(); requestWakeLock();
+  speakerOn=!speakerOn;
+  dbg('колонка '+(speakerOn?'ВКЛ':'выкл'));
+  $('spk-btn').classList.toggle('on', speakerOn);
+  $('spk-status').textContent = speakerOn ? 'Колонка включена. Ждём музыку…' : 'Нажмите на динамик, чтобы включиться';
+  speakerBeat();
+  syncBuffers();
+  onStateChange();
+}
+function updateSpeakerTrack(){
+  if(role!=='speaker') return;
+  const st=curState;
+  $('spk-track').textContent = (st && st.action==='play' && rawTracks[st.trackId]) ? rawTracks[st.trackId].name : '';
+}
+function updateSpeakerVisual(playing){
+  if(role!=='speaker') return;
+  $('spk-btn').classList.toggle('playing', playing && speakerOn);
+  if(speakerOn) $('spk-status').textContent = playing ? 'Играем в такт со всеми 🎶' : 'Колонка включена. Ждём музыку…';
+}
+function setVolume(v){ masterVol=v/100; if(gainNode) gainNode.gain.setTargetAtTime(masterVol, audioCtx.currentTime, .05); }
+function setNudge(v){
+  nudgeMs=parseInt(v); $('nudge-val').textContent=nudgeMs;
+  localStorage.setItem('ps_nudge', nudgeMs);
+  if(curState && curState.action==='play' && buffers[curState.trackId] && speakerOn) startSynced(curState, buffers[curState.trackId]);
+}
+$('nudge-val') && ($('nudge-val').textContent=nudgeMs);
+document.addEventListener('DOMContentLoaded', ()=>{ $('spk-nudge').value=nudgeMs; $('nudge-val').textContent=nudgeMs; });
+
+// ---------- запуск ----------
+if(initFirebase()){
+  const p=new URLSearchParams(location.search).get('p');
+  if(p) joinParty(p); else checkResume();
+}
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) requestWakeLock(); });
+</script>
+</body>
+</html>
