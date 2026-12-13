@@ -238,7 +238,7 @@ function dbg(msg, cls){
 }
 window.addEventListener('error', e=>dbg('JS ERROR: '+(e.message||e), 'err'));
 window.addEventListener('unhandledrejection', e=>dbg('PROMISE ERROR: '+(e.reason&&e.reason.message||e.reason), 'err'));
-const APP_VERSION='v6 (поиск музыки Audius)';
+const APP_VERSION='v6.1 (поиск Audius, защита от «уснувшего» звука)';
 document.addEventListener('DOMContentLoaded', ()=>dbg('версия приложения: '+APP_VERSION,'ok'));
 
 function initFirebase(){
@@ -275,12 +275,24 @@ function ensureAudio(){
       audioUnlocked=true;
     }catch(e){ dbg('unlock fail: '+e.message,'warn'); }
   }
-  if(audioCtx.state==='suspended'){
+  watchCtx();
+  // iOS кроме «suspended» бывает «interrupted» (звонок, другой плеер) — будим в обоих случаях.
+  if(audioCtx.state!=='running'){
     audioCtx.resume().then(()=>{
       dbg('AudioContext resumed, state='+audioCtx.state,'ok');
       onStateChange();   // если музыка уже идёт — стартуем ПОСЛЕ пробуждения, а не в спящем контексте
     }).catch(e=>dbg('resume fail: '+e.message,'err'));
   }
+}
+
+let ctxWatched=false;
+function watchCtx(){
+  if(ctxWatched || !audioCtx) return; ctxWatched=true;
+  audioCtx.onstatechange=()=>{
+    dbg('звук: состояние '+audioCtx.state, audioCtx.state==='running'?'ok':'warn');
+    if(audioCtx.state==='running') onStateChange();
+    else if(role==='speaker' && speakerOn) $('spk-status').textContent='Звук прервался — нажмите на динамик два раза';
+  };
 }
 
 async function requestWakeLock(){
@@ -555,6 +567,8 @@ let mediaEl=null, elStartTimer=null, elDriftTimer=null;
 const SILENT_WAV='data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA=';
 function unlockMedia(){
   // На iOS плеер разрешено запустить только в момент касания — «прогреваем» его тишиной.
+  // Только если в плейлисте есть треки Audius: лишний плеер на iPhone может мешать основному звуку.
+  if(!Object.values(rawTracks).some(t=>t.url)) return;
   try{
     if(!mediaEl){ mediaEl=new Audio(); mediaEl.setAttribute('playsinline',''); mediaEl.preload='auto'; }
     if(!mediaEl.src){ mediaEl.src=SILENT_WAV; const p=mediaEl.play(); if(p&&p.catch) p.catch(()=>{}); }
@@ -568,6 +582,7 @@ function stopElement(){
 function startElement(st){
   stopLocal();
   unlockMedia();
+  if(!mediaEl){ mediaEl=new Audio(); mediaEl.setAttribute('playsinline',''); }
   const el=mediaEl, url=elementTracks[st.trackId];
   if(el.getAttribute('data-src')!==url){ el.src=url; el.setAttribute('data-src',url); }
   el.playbackRate=1; el.volume=masterVol;
@@ -575,7 +590,7 @@ function startElement(st){
     elStartTimer=null;
     if(curState!==st) return;
     try{ el.currentTime=Math.max(0, st.seekOffset + (serverNow()-st.startAt)/1000 + nudgeMs/1000); }catch(e){}
-    const p=el.play(); if(p&&p.catch) p.catch(e=>dbg('плеер не запустился: '+(e&&e.message||e),'err'));
+    const p=el.play(); if(p&&p.catch) p.catch(e=>{ dbg('плеер не запустился: '+(e&&e.message||e),'err'); if(role==='speaker') $('spk-status').textContent='Нажмите на динамик два раза, чтобы включить звук'; });
     dbg('▶ играю через плеер браузера «'+(rawTracks[st.trackId]?rawTracks[st.trackId].name:'')+'»','ok');
   };
   const delay=st.startAt-serverNow();
@@ -654,7 +669,7 @@ function onStateChange(){
   const buf=buffers[st.trackId];
   if(!buf && elementTracks[st.trackId]){ startElement(st); return; }
   if(!buf){ dbg('команда «играть», но трек ещё не готов — жду загрузки','warn'); return; }
-  if(audioCtx && audioCtx.state==='suspended'){ dbg('звук ещё спит — пробуждаю','warn'); ensureAudio(); return; }
+  if(audioCtx && audioCtx.state!=='running'){ dbg('звук ещё спит ('+audioCtx.state+') — пробуждаю','warn'); ensureAudio(); return; }
   startSynced(st, buf);
 }
 
