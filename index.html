@@ -46,7 +46,9 @@
   .track button{background:var(--card2); padding:8px 10px; font-size:14px; border-radius:10px; flex:none;}
   .track button:disabled{opacity:.3;}
   .track button.del{color:var(--accent);}
-  .progress .bar{height:6px; background:var(--card2); border-radius:6px; overflow:hidden; margin:8px 0 4px;}
+  .progress .bar{height:10px; cursor:pointer; background:var(--card2); border-radius:6px; overflow:hidden; margin:8px 0 4px;}
+  .progress .bar.seek{touch-action:manipulation;}
+  .btn-danger{background:transparent; color:var(--accent); font-size:15px; padding:12px; width:100%; border:1px solid #3a2a33;}
   .progress .fill{height:100%; width:0; background:var(--accent); transition:width .4s linear;}
   .spk-row{display:flex; align-items:center; gap:6px; padding:3px 0;}
   .controls{display:flex; gap:10px;}
@@ -114,6 +116,7 @@ const CHUNK_CHARS    = 8000000;   // куски base64 по ~8 млн симво
   <h1><span class="logo">Party</span>Speakers</h1>
   <p class="sub">Нет колонки? Есть 20 телефонов.<br>Один хост — все остальные играют в такт.</p>
   <button class="btn-main" onclick="createParty()">Создать вечеринку</button>
+  <button class="btn-second" id="btn-resume" style="display:none" onclick="resumeHost()"></button>
   <div class="card">
     <p class="muted center" style="margin-top:0">Подключиться к вечеринке</p>
     <input type="tel" id="join-code" maxlength="4" placeholder="КОД" inputmode="numeric">
@@ -139,7 +142,7 @@ const CHUNK_CHARS    = 8000000;   // куски base64 по ~8 млн симво
     <div style="height:10px"></div>
     <p class="muted center" id="host-nowplaying">Загрузите треки и нажмите play</p>
     <div id="host-progress" class="progress" style="display:none">
-      <div class="bar"><div class="fill" id="host-progress-fill"></div></div>
+      <div class="bar seek" id="host-progress-bar" onclick="hostSeek(event)" title="Нажмите, чтобы перемотать"><div class="fill" id="host-progress-fill"></div></div>
       <div class="row" style="font-size:12px"><span class="muted" id="host-progress-cur">0:00</span><span class="muted" id="host-progress-dur" style="text-align:right">0:00</span></div>
     </div>
   </div>
@@ -156,6 +159,9 @@ const CHUNK_CHARS    = 8000000;   // куски base64 по ~8 млн симво
       <button class="btn-second" id="host-self-speaker" onclick="toggleSelfSpeaker()">Включить звук у себя</button>
     </div>
   </div>
+
+  <button class="btn-danger" onclick="endParty()">Завершить вечеринку и удалить музыку</button>
+  <p class="muted center" style="margin-top:-6px">Не блокируйте экран хоста: он переключает треки для всех.</p>
 </div>
 
 <!-- ============ ЭКРАН: КОЛОНКА ============ -->
@@ -216,7 +222,7 @@ function dbg(msg, cls){
 }
 window.addEventListener('error', e=>dbg('JS ERROR: '+(e.message||e), 'err'));
 window.addEventListener('unhandledrejection', e=>dbg('PROMISE ERROR: '+(e.reason&&e.reason.message||e.reason), 'err'));
-const APP_VERSION='v4 (нарезка треков до 25 МБ + звук в беззвучном)';
+const APP_VERSION='v5 (автопереключение, память, возврат хоста, перемотка)';
 document.addEventListener('DOMContentLoaded', ()=>dbg('версия приложения: '+APP_VERSION,'ok'));
 
 function initFirebase(){
@@ -266,18 +272,61 @@ async function requestWakeLock(){
 }
 
 // ---------- создание / вход ----------
-function createParty(){
+const HOST_KEY='ps_host';   // код вечеринки, которую создал этот телефон: чтобы вернуться после перезагрузки
+let meRef=null, partyOver=false;
+
+async function createParty(){
   if(!db) return;
-  partyCode = (''+Math.floor(1000+Math.random()*9000));
-  role='host';
-  db.ref('parties/'+partyCode).set({ meta:{createdAt:firebase.database.ServerValue.TIMESTAMP} });
+  let code=null;
+  // Код не должен совпасть с чужой идущей вечеринкой: занимаем его транзакцией (раньше set() затирал чужую).
+  for(let i=0;i<15 && !code;i++){
+    const c=''+Math.floor(1000+Math.random()*9000);
+    try{
+      const r=await db.ref('parties/'+c+'/meta').transaction(cur=> cur===null ? {createdAt:Math.round(serverNow())} : undefined);
+      if(r.committed) code=c;
+    }catch(e){ dbg('не удалось занять код '+c+': '+(e&&e.message||e),'warn'); }
+  }
+  if(!code){ toast('Не получилось создать вечеринку. Проверьте интернет.'); return; }
+  localStorage.setItem(HOST_KEY, code);
+  enterHost(code);
+}
+
+function enterHost(code){
+  partyCode=code; role='host';
   $('host-code').textContent = partyCode.split('').join(' ');
   const link = location.origin+location.pathname+'?p='+partyCode;
   $('host-qr').src = 'https://api.qrserver.com/v1/create-qr-code/?size=180x180&data='+encodeURIComponent(link);
   listenParty();
   show('scr-host');
   requestWakeLock();
-  if(!hostProgTimer) hostProgTimer=setInterval(updateHostProgress, 500);
+  if(!hostProgTimer) hostProgTimer=setInterval(hostTick, 500);
+}
+
+function resumeHost(){
+  const code=localStorage.getItem(HOST_KEY);
+  if(code) enterHost(code);
+}
+
+async function checkResume(){
+  const code=localStorage.getItem(HOST_KEY);
+  if(!code || !/^\d{4}$/.test(code)) return;
+  try{
+    const s=await db.ref('parties/'+code+'/meta').get();
+    if(!s.exists()){ localStorage.removeItem(HOST_KEY); return; }
+    const b=$('btn-resume'); b.textContent='Вернуться к своей вечеринке '+code; b.style.display='block';
+  }catch(e){ dbg('не проверил прошлую вечеринку: '+(e&&e.message||e),'warn'); }
+}
+
+async function endParty(){
+  if(!confirm('Завершить вечеринку? Музыка удалится, колонки отключатся.')) return;
+  const code=partyCode;
+  try{
+    await db.ref('parties/'+code+'/state').set({action:'stop', trackId:'', seekOffset:0, startAt:0});
+    await db.ref('parties/'+code+'/trackdata').remove();   // сначала тяжёлые данные
+    await db.ref('parties/'+code).remove();
+  }catch(e){ toast('Не удалось удалить: '+(e&&e.message||e)); return; }
+  localStorage.removeItem(HOST_KEY);
+  location.href = location.pathname;   // чистый старт
 }
 
 function joinParty(codeFromUrl){
@@ -289,50 +338,48 @@ function joinParty(codeFromUrl){
     partyCode=code; role='speaker';
     $('spk-code').textContent=code;
     listenParty();
-    const meRef=db.ref('parties/'+partyCode+'/speakers/'+myUid);
-    meRef.onDisconnect().remove();   // ушёл/закрыл вкладку → пропал из списка колонок
-    heartbeatTimer=setInterval(()=>{
-      meRef.set({lastSeen:firebase.database.ServerValue.TIMESTAMP, on:speakerOn, name:myName, nudge:nudgeMs});
-    },15000);
+    meRef=db.ref('parties/'+partyCode+'/speakers/'+myUid);
+    // После каждого переподключения заново вешаем onDisconnect: он срабатывает один раз.
+    db.ref('.info/connected').on('value', c=>{ if(c.val() && !partyOver){ meRef.onDisconnect().remove(); speakerBeat(); } });
+    heartbeatTimer=setInterval(speakerBeat,15000);
+    // Хост завершил вечеринку — выключаемся.
+    db.ref('parties/'+partyCode+'/meta').on('value', m=>{ if(!m.exists()) partyEnded(); });
     show('scr-speaker');
-  });
+  }).catch(e=>toast('Нет связи с сервером: '+(e&&e.message||e)));
+}
+function speakerBeat(){
+  if(!meRef || partyOver) return;
+  meRef.set({lastSeen:firebase.database.ServerValue.TIMESTAMP, on:speakerOn, name:myName, nudge:nudgeMs});
+}
+function partyEnded(){
+  if(partyOver) return;
+  partyOver=true; speakerOn=false; stopLocal();
+  if(heartbeatTimer){ clearInterval(heartbeatTimer); heartbeatTimer=null; }
+  if(meRef){ try{ meRef.onDisconnect().cancel(); meRef.remove(); }catch(e){} }
+  $('spk-btn').classList.remove('on','playing');
+  $('spk-status').textContent='Хост завершил вечеринку. Спасибо, что играли!';
+  $('spk-track').textContent='';
+  dbg('вечеринка завершена хостом','warn');
 }
 
 // ---------- подписки на базу ----------
 function listenParty(){
   const base='parties/'+partyCode;
-  db.ref(base+'/tracks').on('child_added', async s=>{
-    const v=s.val();
-    rawTracks[s.key]={name:v.name, order:v.order};
-    if(role==='host') renderPlaylist(); else updateSpeakerTrack();
-    // Новый формат: трек порезан на куски в отдельной ветке. Старый: всё в поле data.
-    if(v.chunks){
-      try{
-        dbg('скачиваю трек «'+v.name+'» ('+v.chunks+' ч.)…');
-        const snap=await db.ref(base+'/trackdata/'+s.key).get();
-        const parts=snap.val();
-        if(!parts){ dbg('нет данных трека «'+v.name+'» в базе','err'); return; }
-        let b64=''; for(let i=0;i<v.chunks;i++) b64+=parts[i]||'';
-        decodeTrack(s.key, b64);
-      }catch(e){ dbg('ошибка скачивания «'+v.name+'»: '+(e&&e.message||e),'err'); }
-    }else{
-      decodeTrack(s.key, v.data);
-    }
-  });
-  // Переименование/переупорядочивание треков.
-  db.ref(base+'/tracks').on('child_changed', s=>{
+  const onTrackMeta=s=>{
     const v=s.val(); if(!v) return;
-    rawTracks[s.key]={name:v.name, order:v.order};
-    if(role==='host') renderPlaylist(); else updateSpeakerTrack();
-  });
-  // Удаление трека хостом.
+    rawTracks[s.key]={name:v.name, order:v.order, chunks:v.chunks||0, inline:!v.chunks && !!v.data, duration:v.duration||0};
+    afterTracksChanged();
+  };
+  db.ref(base+'/tracks').on('child_added', onTrackMeta);
+  db.ref(base+'/tracks').on('child_changed', onTrackMeta);   // переименование, порядок, длительность
   db.ref(base+'/tracks').on('child_removed', s=>{
     delete rawTracks[s.key]; delete buffers[s.key];
-    if(role==='host') renderPlaylist(); else updateSpeakerTrack();
+    afterTracksChanged();
   });
   db.ref(base+'/state').on('value', s=>{
     curState=s.val();
     if(curState) dbg('получена команда: '+curState.action+(curState.trackId?' · трек '+(rawTracks[curState.trackId]?rawTracks[curState.trackId].name:curState.trackId):''));
+    syncBuffers();
     onStateChange();
     if(role==='host') renderHostState(); else updateSpeakerTrack();
   });
@@ -351,20 +398,90 @@ function listenParty(){
     });
   }
 }
+function afterTracksChanged(){
+  computeOrder();
+  syncBuffers();
+  if(role==='host') renderPlaylist(); else updateSpeakerTrack();
+}
 
-function decodeTrack(id, b64){
-  if(!b64){ dbg('трек '+id+': нет данных (пустой data)','err'); return; }
+// ---------- треки: скачиваем и держим в памяти только нужные ----------
+let trackOrder=[]; let uploadCounter=0;
+const loading={};   // trackId -> true, пока качаем/декодируем
+function computeOrder(){ trackOrder=Object.keys(rawTracks).sort((a,b)=>rawTracks[a].order-rawTracks[b].order); }
+function nextTrackId(id){
+  if(!trackOrder.length) return null;
+  const i=trackOrder.indexOf(id);
+  return trackOrder[(i<0?0:i+1)%trackOrder.length];
+}
+function trackDuration(id){ return (buffers[id]&&buffers[id].duration) || (rawTracks[id]&&rawTracks[id].duration) || 0; }
+
+// Раскодированная песня занимает десятки МБ, и плейлист из 10+ треков ронял вкладку
+// на телефонах. Поэтому в памяти только текущий и следующий трек.
+function wantedTracks(){
+  const want=new Set();
+  const cur = curState && curState.trackId && rawTracks[curState.trackId] ? curState.trackId : trackOrder[0];
+  if(!cur) return want;
+  if(role==='speaker' || speakerOn){
+    want.add(cur);
+    const n=nextTrackId(cur); if(n) want.add(n);
+  }else if(role==='host' && !trackDuration(cur)){
+    want.add(cur);   // старый трек без записанной длительности: хосту нужно её узнать
+  }
+  return want;
+}
+function syncBuffers(){
+  if(!partyCode) return;
+  const want=wantedTracks();
+  Object.keys(buffers).forEach(id=>{ if(!want.has(id)) delete buffers[id]; });
+  want.forEach(id=>{ if(!buffers[id] && !loading[id]) loadTrack(id); });
+}
+async function loadTrack(id){
+  const t=rawTracks[id]; if(!t) return;
+  loading[id]=true;
+  const base='parties/'+partyCode;
   try{
-    ensureAudioSilent();
-    const bin=atob(b64); const arr=new Uint8Array(bin.length);
-    for(let i=0;i<bin.length;i++) arr[i]=bin.charCodeAt(i);
-    dbg('декодирую трек ('+Math.round(bin.length/1024)+' КБ)…');
-    const onOk=buf=>{ buffers[id]=buf; dbg('трек готов: '+(rawTracks[id]?rawTracks[id].name:id)+' ('+buf.duration.toFixed(1)+'с)','ok'); if(role==='host') renderPlaylist(); onStateChange(); };
-    const onErr=e=>dbg('НЕ удалось декодировать трек: '+(e&&e.message||e),'err');
-    // Промис-форма (совр. браузеры) + колбэк-форма (старый Safari) через один вызов
-    const p=audioCtx.decodeAudioData(arr.buffer, onOk, onErr);
-    if(p&&p.then) p.then(onOk).catch(onErr);
-  }catch(e){ dbg('ошибка обработки трека: '+e.message,'err'); }
+    let b64='';
+    if(t.chunks){
+      dbg('скачиваю трек «'+t.name+'» ('+t.chunks+' ч.)…');
+      for(let i=0;i<t.chunks;i++){
+        const s=await db.ref(base+'/trackdata/'+id+'/'+i).get();
+        b64 += s.val()||'';
+      }
+    }else if(t.inline){
+      b64 = (await db.ref(base+'/tracks/'+id+'/data').get()).val()||'';
+    }
+    if(!b64){ dbg('нет данных трека «'+t.name+'» в базе','err'); return; }
+    const buf=await decodeB64(b64);
+    if(!rawTracks[id]) return;   // трек успели удалить
+    if(!wantedTracks().has(id)){ dbg('трек «'+t.name+'» уже не нужен, не держу в памяти'); return; }
+    buffers[id]=buf;
+    dbg('трек готов: '+t.name+' ('+buf.duration.toFixed(1)+'с)','ok');
+    if(role==='host' && !rawTracks[id].duration) db.ref(base+'/tracks/'+id+'/duration').set(Math.round(buf.duration*1000)/1000);
+    if(role==='host') renderPlaylist();
+    if(curState && curState.trackId===id) onStateChange();
+  }catch(e){
+    dbg('ошибка трека «'+t.name+'»: '+(e&&e.message||e),'err');
+  }finally{
+    delete loading[id];
+  }
+}
+function decodeB64(b64){
+  ensureAudioSilent();
+  const bin=atob(b64); const arr=new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++) arr[i]=bin.charCodeAt(i);
+  dbg('декодирую трек ('+Math.round(bin.length/1024)+' КБ)…');
+  return decodeBytes(arr.buffer);
+}
+function decodeBytes(ab){
+  ensureAudioSilent();
+  return new Promise((res,rej)=>{
+    let done=false;
+    const ok=b=>{ if(!done){ done=true; res(b); } };
+    const err=e=>{ if(!done){ done=true; rej(e||new Error('не удалось декодировать')); } };
+    // промис-форма (новые браузеры) + колбэки (старый Safari); срабатывает один раз
+    const p=audioCtx.decodeAudioData(ab, ok, err);
+    if(p&&p.then) p.then(ok,err);
+  });
 }
 function ensureAudioSilent(){ // контекст нужен для decode даже до жеста
   if(!audioCtx){
@@ -379,15 +496,17 @@ function outputLatencyS(){
   return audioCtx.outputLatency || audioCtx.baseLatency || 0;
 }
 
-function stopLocal(){
+// atCtxTime: если задано и в будущем — текущий трек доигрывает до этого момента и гаснет
+// ровно к старту следующего (переход без паузы).
+function stopLocal(atCtxTime){
   if(playingSrc){
     const s=playingSrc, e=playEnv;
     try{
       if(e && audioCtx && audioCtx.state==='running'){
-        const t=audioCtx.currentTime;
+        const t=Math.max(audioCtx.currentTime, (atCtxTime||0)-FADE_S);
         e.gain.cancelScheduledValues(t);
         e.gain.setValueAtTime(e.gain.value, t);
-        e.gain.linearRampToValueAtTime(0, t+FADE_S);   // короткий фейд-аут — без щелчка
+        e.gain.linearRampToValueAtTime(0, t+FADE_S);   // короткий фейд-аут без щелчка
         s.stop(t+FADE_S+0.02);
       }else{ s.stop(); }
     }catch(err){}
@@ -402,25 +521,19 @@ function stopLocal(){
 function onStateChange(){
   const st=curState;
   if(!st || st.action!=='play'){ stopLocal(); return; }
-  if(!speakerOn){ dbg('команда «играть» есть, но колонка выключена — жду касания','warn'); stopLocal(); return; }
+  if(!speakerOn){ stopLocal(); return; }
   const buf=buffers[st.trackId];
-  if(!buf){ dbg('команда «играть», но трек ещё не готов — жду декодирования','warn'); return; }
+  if(!buf){ dbg('команда «играть», но трек ещё не готов — жду загрузки','warn'); return; }
   if(audioCtx && audioCtx.state==='suspended'){ dbg('звук ещё спит — пробуждаю','warn'); ensureAudio(); return; }
   startSynced(st, buf);
 }
 
 function startSynced(st, buf){
-  stopLocal();
   ensureAudio();
   // где должен быть трек прямо сейчас по серверным часам
   const elapsedS = (serverNow() - st.startAt)/1000;           // может быть <0: старт в будущем
   const targetPos = st.seekOffset + Math.max(0, elapsedS);
-  if(targetPos >= buf.duration) return;                       // трек уже кончился
-
-  const src=audioCtx.createBufferSource();
-  src.buffer=buf;
-  const env=audioCtx.createGain();     // индивидуальный envelope на этот проигрыш (для фейдов)
-  env.connect(gainNode); src.connect(env);
+  if(targetPos >= buf.duration){ stopLocal(); return; }       // трек уже кончился
   const nudgeS = nudgeMs/1000;
 
   let startCtxTime, startPos;
@@ -434,6 +547,13 @@ function startSynced(st, buf){
     startCtxTime = audioCtx.currentTime;
     startPos = Math.min(targetPos + outputLatencyS() + nudgeS, buf.duration-0.05);
   }
+  // Новый трек стартует позже — пусть текущий доиграет до этого момента.
+  stopLocal(elapsedS < 0 ? startCtxTime : 0);
+
+  const src=audioCtx.createBufferSource();
+  src.buffer=buf;
+  const env=audioCtx.createGain();     // индивидуальный envelope на этот проигрыш (для фейдов)
+  env.connect(gainNode); src.connect(env);
   src.start(startCtxTime, startPos);
   // фейд-ин: жёсткая пересинхронизация/вход посреди трека не даёт щелчка
   env.gain.setValueAtTime(0, startCtxTime);
@@ -441,11 +561,10 @@ function startSynced(st, buf){
   playInfo={trackId:st.trackId, ctxStart:startCtxTime, posAtStart:startPos, rate:1};
 
   playingSrc=src; playEnv=env;
-  src.onended=()=>{ if(role==='host' && playingSrc===src) hostNext(true); };
   updateSpeakerVisual(true);
   dbg('▶ играю «'+(rawTracks[st.trackId]?rawTracks[st.trackId].name:'')+'» с позиции '+playInfo.posAtStart.toFixed(2)+'с','ok');
   driftTimer=setInterval(checkDrift, DRIFT_CHECK_MS);
-  setTimeout(checkDrift, 1500);        // ранняя первая сверка — быстрее подхватываем рассинхрон
+  setTimeout(checkDrift, 1500 + Math.max(0,-elapsedS)*1000);   // ранняя первая сверка после фактического старта
 }
 
 function currentLocalPos(){
@@ -456,6 +575,7 @@ function currentLocalPos(){
 function checkDrift(){
   const st=curState;
   if(!st || st.action!=='play' || !playingSrc || !playInfo) return;
+  if(audioCtx.currentTime < playInfo.ctxStart) return;   // ещё не стартовали
   const target = st.seekOffset + (serverNow()-st.startAt)/1000 + nudgeMs/1000;
   const actual = currentLocalPos();
   if(actual==null) return;
@@ -466,28 +586,29 @@ function checkDrift(){
     // мягко: меняем скорость на 0.5% так, чтобы за ~diff/0.005 секунд догнать
     const rate = diff>0 ? 0.995 : 1.005;
     const secs = Math.min(Math.abs(diff)/0.005, 8);
+    const src=playingSrc;
     // фиксируем позицию на момент смены скорости
     playInfo={...playInfo, posAtStart:actual, ctxStart:audioCtx.currentTime, rate:rate};
-    playingSrc.playbackRate.setValueAtTime(rate, audioCtx.currentTime);
-    playingSrc.playbackRate.setValueAtTime(1, audioCtx.currentTime+secs);
-    setTimeout(()=>{ if(playInfo){ playInfo={...playInfo, posAtStart:currentLocalPos(), ctxStart:audioCtx.currentTime, rate:1}; } }, secs*1000+50);
+    src.playbackRate.setValueAtTime(rate, audioCtx.currentTime);
+    src.playbackRate.setValueAtTime(1, audioCtx.currentTime+secs);
+    setTimeout(()=>{ if(playingSrc===src && playInfo){ playInfo={...playInfo, posAtStart:currentLocalPos(), ctxStart:audioCtx.currentTime, rate:1}; } }, secs*1000+50);
   }
 }
 
 // ---------- хост: управление ----------
-let trackOrder=[]; let uploadCounter=0;
 function renderPlaylist(){
-  trackOrder=Object.keys(rawTracks).sort((a,b)=>rawTracks[a].order-rawTracks[b].order);
+  computeOrder();
   const cur = curState && curState.trackId;
-  $('playlist').innerHTML = trackOrder.map((id,i)=>
-    `<div class="track ${id===cur?'current':''}">
-       <span class="status-dot ${buffers[id]?'ok':''}"></span>
+  $('playlist').innerHTML = trackOrder.map((id,i)=>{
+    const d=trackDuration(id);
+    return `<div class="track ${id===cur?'current':''}">
        <span class="name">${escapeHtml(rawTracks[id].name)}</span>
+       <span class="muted">${d?fmtTime(d):'…'}</span>
        <button title="Вверх" onclick="moveTrack('${id}',-1)" ${i===0?'disabled':''}>▲</button>
        <button title="Вниз" onclick="moveTrack('${id}',1)" ${i===trackOrder.length-1?'disabled':''}>▼</button>
        <button title="Играть" onclick="hostPlayTrack('${id}')">▶</button>
        <button class="del" title="Удалить" onclick="deleteTrack('${id}')">✕</button>
-     </div>`).join('');
+     </div>`;}).join('');
 }
 function moveTrack(id, dir){
   const i=trackOrder.indexOf(id), j=i+dir;
@@ -502,7 +623,7 @@ async function deleteTrack(id){
   const name=rawTracks[id] ? rawTracks[id].name : '';
   const isCur = curState && curState.trackId===id;
   if(isCur){
-    if(trackOrder.length>1) hostNext(true);           // переключиться на другой трек
+    if(trackOrder.length>1) hostNext();               // переключиться на другой трек
     else setState({action:'stop', trackId:'', seekOffset:0, startAt:0});
   }
   try{
@@ -511,16 +632,47 @@ async function deleteTrack(id){
     toast('Удалён: '+name);
   }catch(e){ toast('Не удалось удалить: '+(e&&e.message||e)); }
 }
+function hostPos(st){
+  if(!st) return 0;
+  return st.action==='play' ? st.seekOffset + (serverNow()-st.startAt)/1000 : st.seekOffset;
+}
 function updateHostProgress(){
   const box=$('host-progress'); if(!box) return;
   const st=curState;
-  if(!(st && st.action==='play' && buffers[st.trackId])){ box.style.display='none'; return; }
-  const dur=buffers[st.trackId].duration;
-  const pos=Math.max(0, Math.min(st.seekOffset + (serverNow()-st.startAt)/1000, dur));
+  const dur = st && st.trackId ? trackDuration(st.trackId) : 0;
+  if(!(st && (st.action==='play' || st.action==='pause') && dur)){ box.style.display='none'; return; }
+  const pos=Math.max(0, Math.min(hostPos(st), dur));
   box.style.display='block';
-  $('host-progress-fill').style.width=(dur? pos/dur*100 : 0)+'%';
+  $('host-progress-fill').style.width=(pos/dur*100)+'%';
   $('host-progress-cur').textContent=fmtTime(pos);
   $('host-progress-dur').textContent=fmtTime(dur);
+}
+// Хост сам переключает треки по часам — даже если звук на его телефоне выключен
+// (раньше плейлист останавливался после первого трека, если хост не был колонкой).
+let autoNextFor=null;
+function hostTick(){
+  updateHostProgress();
+  const st=curState;
+  if(!(st && st.action==='play')) return;
+  const dur=trackDuration(st.trackId); if(!dur) return;
+  const left=dur-hostPos(st);
+  const key=st.trackId+'@'+st.startAt;
+  // За ~3 с до конца ставим следующий трек ровно на момент окончания текущего — без паузы.
+  if(left <= START_DELAY_MS/1000 + 0.5 && autoNextFor!==key){
+    autoNextFor=key;
+    const next=nextTrackId(st.trackId);
+    if(!next) return;
+    const endAt = st.startAt + (dur - st.seekOffset)*1000;
+    setState({action:'play', trackId:next, seekOffset:0, startAt:Math.round(Math.max(endAt, serverNow()+800))});
+  }
+}
+function hostSeek(ev){
+  const st=curState; if(!st || !st.trackId) return;
+  const dur=trackDuration(st.trackId); if(!dur) return;
+  const r=ev.currentTarget.getBoundingClientRect();
+  const pos=Math.max(0, Math.min(dur-1, (ev.clientX-r.left)/r.width*dur));
+  if(st.action==='play') hostPlayTrack(st.trackId, pos);
+  else setState({action:'pause', trackId:st.trackId, seekOffset:pos, startAt:0});
 }
 function renderHostState(){
   renderPlaylist();
@@ -530,7 +682,7 @@ function renderHostState(){
     $('host-nowplaying').textContent='Играет: '+rawTracks[st.trackId].name;
   }else{
     $('btn-playpause').textContent='▶️';
-    $('host-nowplaying').textContent = st && st.action==='pause' ? 'Пауза' : 'Загрузите треки и нажмите play';
+    $('host-nowplaying').textContent = st && st.action==='pause' && rawTracks[st.trackId] ? 'Пауза: '+rawTracks[st.trackId].name : 'Загрузите треки и нажмите play';
   }
 }
 
@@ -545,7 +697,12 @@ async function uploadFiles(files){
       continue;
     }
     try{
-      dbg('читаю '+f.name+' ('+(f.size/1048576).toFixed(1)+' МБ)…');
+      // Сначала проверяем, что это вообще звук, и узнаём длительность (по ней хост переключает треки).
+      let durationS=0;
+      try{ durationS=(await decodeBytes(await f.arrayBuffer())).duration; }
+      catch(e){ toast(f.name+': не получается прочитать как музыку, пропускаю'); dbg('не аудио: '+f.name,'warn'); continue; }
+      dbg('читаю '+f.name+' ('+(f.size/1048576).toFixed(1)+' МБ, '+fmtTime(durationS)+')…');
+      toast('Загружаю '+f.name+'…');
       const b64=await new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result.split(',')[1]); r.onerror=()=>rej(r.error); r.readAsDataURL(f); });
       // Режем на куски: лимит базы 10 МБ на одну запись, а base64 на треть больше файла.
       const id=db.ref('parties/'+partyCode+'/tracks').push().key;
@@ -555,7 +712,8 @@ async function uploadFiles(files){
         await db.ref('parties/'+partyCode+'/trackdata/'+id+'/'+i).set(b64.slice(i*CHUNK_CHARS,(i+1)*CHUNK_CHARS));
       }
       await db.ref('parties/'+partyCode+'/tracks/'+id).set({
-        name:f.name.replace(/\.[^.]+$/,''), order:Date.now()+(uploadCounter++), chunks:nChunks, size:f.size
+        name:f.name.replace(/\.[^.]+$/,''), order:Date.now()+(uploadCounter++), chunks:nChunks, size:f.size,
+        duration:Math.round(durationS*1000)/1000
       });
       dbg('загружен: '+f.name,'ok'); toast('Загружен: '+f.name);
     }catch(e){
@@ -569,14 +727,13 @@ async function uploadFiles(files){
 function setState(obj){ db.ref('parties/'+partyCode+'/state').set(obj); }
 
 function hostPlayTrack(id, seek=0){
-  setState({action:'play', trackId:id, seekOffset:seek, startAt: serverNow()+START_DELAY_MS});
+  setState({action:'play', trackId:id, seekOffset:seek, startAt: Math.round(serverNow()+START_DELAY_MS)});
 }
 function hostPlayPause(){
   const st=curState;
   if(st && st.action==='play'){
-    const pos = st.seekOffset + (serverNow()-st.startAt)/1000;
-    setState({action:'pause', trackId:st.trackId, seekOffset:Math.max(0,pos), startAt:0});
-  }else if(st && st.action==='pause'){
+    setState({action:'pause', trackId:st.trackId, seekOffset:Math.max(0,hostPos(st)), startAt:0});
+  }else if(st && st.action==='pause' && rawTracks[st.trackId]){
     hostPlayTrack(st.trackId, st.seekOffset);
   }else if(trackOrder.length){
     hostPlayTrack(trackOrder[0]);
@@ -588,25 +745,28 @@ function hostStep(dir){
   const next = ((cur<0?0:cur+dir)+trackOrder.length)%trackOrder.length;
   hostPlayTrack(trackOrder[next]);
 }
-function hostNext(auto){ hostStep(1); }
+function hostNext(){ hostStep(1); }
 function hostPrev(){ hostStep(-1); }
 
 function toggleSelfSpeaker(){
   ensureAudio(); requestWakeLock();
   speakerOn=!speakerOn;
   $('host-self-speaker').textContent = speakerOn?'Выключить звук у себя':'Включить звук у себя';
+  syncBuffers();
   onStateChange();
 }
 
 // ---------- колонка ----------
 function speakerTap(){
   dbg('касание динамика');
+  if(partyOver) return;
   ensureAudio(); requestWakeLock();
   speakerOn=!speakerOn;
   dbg('колонка '+(speakerOn?'ВКЛ':'выкл'));
   $('spk-btn').classList.toggle('on', speakerOn);
   $('spk-status').textContent = speakerOn ? 'Колонка включена. Ждём музыку…' : 'Нажмите на динамик, чтобы включиться';
-  db.ref('parties/'+partyCode+'/speakers/'+myUid).set({lastSeen:firebase.database.ServerValue.TIMESTAMP, on:speakerOn, name:myName, nudge:nudgeMs});
+  speakerBeat();
+  syncBuffers();
   onStateChange();
 }
 function updateSpeakerTrack(){
@@ -631,7 +791,7 @@ document.addEventListener('DOMContentLoaded', ()=>{ $('spk-nudge').value=nudgeMs
 // ---------- запуск ----------
 if(initFirebase()){
   const p=new URLSearchParams(location.search).get('p');
-  if(p) joinParty(p);
+  if(p) joinParty(p); else checkResume();
 }
 document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) requestWakeLock(); });
 </script>
